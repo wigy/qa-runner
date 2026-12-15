@@ -18,6 +18,7 @@ type fakeEngine struct {
 	state    ContainerState
 	inspErr  error
 	stopErr  error
+	rmErr    error
 	calls    []string
 	runOpts  []RunOpts
 	networks []string
@@ -47,11 +48,11 @@ func (f *fakeEngine) Stop(ctx context.Context, id string) error {
 }
 func (f *fakeEngine) RemoveContainer(ctx context.Context, id string) error {
 	f.rec("rm")
-	return nil
+	return f.rmErr
 }
 func (f *fakeEngine) RemoveImage(ctx context.Context, tag string) error {
 	f.rec("rmi")
-	return nil
+	return f.rmErr
 }
 func (f *fakeEngine) CreateNetwork(ctx context.Context, name, id string) error {
 	f.networks = append(f.networks, name)
@@ -59,7 +60,7 @@ func (f *fakeEngine) CreateNetwork(ctx context.Context, name, id string) error {
 }
 func (f *fakeEngine) RemoveNetwork(ctx context.Context, name string) error {
 	f.rec("netrm")
-	return nil
+	return f.rmErr
 }
 
 func newRunner(f *fakeEngine) *Runner {
@@ -156,6 +157,7 @@ func TestTeardownIdempotentAndContinues(t *testing.T) {
 		t.Fatalf("calls = %s", got)
 	}
 	f.stopErr = ErrNotFound
+	f.rmErr = ErrNotFound
 	if err := r.Teardown(context.Background(), "a"); err != nil {
 		t.Fatalf("second teardown: %v", err)
 	}
@@ -217,5 +219,27 @@ func TestTCPProbe(t *testing.T) {
 	srv.Close()
 	if h, _ := r.Status(context.Background(), "a"); h != HealthStarting {
 		t.Fatalf("closed port: %v", h)
+	}
+}
+
+func TestStatusDuringBuildNoRace(t *testing.T) {
+	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.1.1.1"}}
+	r := newRunner(f)
+	r.dial = func(context.Context, string) error { return nil }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.Build(context.Background(), dep("race", 80))
+		_, _ = r.Start(context.Background(), dep("race", 80))
+	}()
+	for {
+		if _, err := r.Status(context.Background(), "race"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
 	}
 }

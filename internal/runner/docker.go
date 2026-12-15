@@ -151,7 +151,7 @@ func (d *DockerCLI) Run(ctx context.Context, o RunOpts) (string, error) {
 
 // Inspect returns the state of a container.
 func (d *DockerCLI) Inspect(ctx context.Context, id string) (ContainerState, error) {
-	out, err := d.run(ctx, "inspect", id)
+	out, err := d.run(ctx, "inspect", "--type", "container", id)
 	if err != nil {
 		return ContainerState{}, err
 	}

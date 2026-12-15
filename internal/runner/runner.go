@@ -109,10 +109,16 @@ func New(e Engine, logDir string) *Runner {
 	return &Runner{Engine: e, LogDir: logDir}
 }
 
+// get returns a copy of the deployment's state taken under the lock, or nil.
 func (r *Runner) get(id string) *deployState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.state[id]
+	s := r.state[id]
+	if s == nil {
+		return nil
+	}
+	c := *s
+	return &c
 }
 
 func (r *Runner) update(id string, f func(*deployState)) {
@@ -219,6 +225,9 @@ func (r *Runner) Start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 		CPUs:         r.Limits.CPUs,
 	})
 	if err != nil {
+		// Best-effort cleanup so a retried Start does not hit leftovers.
+		_ = r.Engine.RemoveContainer(ctx, ContainerName(d.ID))
+		_ = r.Engine.RemoveNetwork(ctx, network)
 		return ServiceInfo{}, fmt.Errorf("run container: %w", err)
 	}
 	r.update(d.ID, func(s *deployState) { s.started = true })

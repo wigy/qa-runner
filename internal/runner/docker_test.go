@@ -111,7 +111,7 @@ func TestInspectParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs(t, calls, "inspect", "c")
+	wantArgs(t, calls, "inspect", "--type", "container", "c")
 	want := ContainerState{Status: "running", Running: true, Health: "healthy", IP: "172.20.0.2"}
 	if st != want {
 		t.Fatalf("got %+v", st)
