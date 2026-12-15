@@ -12,9 +12,38 @@ Test:
 
     go test ./...
 
-The service listens on `QA_RUNNER_LISTEN` (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
+The service listens on `listen` from the config (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
 
-Per-deployment workspaces (checked-out source in `<id>/src`, temporary credentials in `<id>/secrets`) live under `QA_RUNNER_WORKDIR` (default `/var/lib/qa-runner/workspaces`, created with mode 0700). Deployment IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+Per-deployment workspaces (checked-out source in `<id>/src`, temporary credentials in `<id>/secrets`) live under `workdir` from the config (default `/var/lib/qa-runner/workspaces`, created with mode 0700). Deployment IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+
+## Configuration
+
+The runner reads a YAML file whose path is in `QA_RUNNER_CONFIG` (`internal/config`). Parsing is strict (unknown keys are errors) and all problems are reported together with their field names. If the variable is unset, defaults plus env overrides are used, but `domain` and `credentials` are required, so startup fails without them.
+
+```yaml
+listen: ":8080"                  # default ":8080"
+workdir: /var/lib/qa-runner/workspaces   # default shown
+domain: qa.example.com           # required: wildcard base domain (lowercase DNS name, no scheme, `*.` or port)
+limits:
+  max_deployments: 10            # concurrent, >= 1 (default 10)
+  memory_mb_per_deployment: 1024 # 0 = unlimited
+  cpus_per_deployment: 1.0       # 0 = unlimited
+expiry:
+  default_ttl: 24h               # default 24h
+  max_ttl: 72h                   # default 72h, >= default_ttl
+  cleanup_interval: 5m           # default 5m
+credentials:                     # required, at least one
+  - name: shipwerk-main          # unique, [a-z0-9][a-z0-9_-]*
+    token_file: /etc/qa-runner/shipwerk-main.token   # or `token:` inline; exactly one
+sidecars:                        # replaces the default catalog if present
+  postgres:                      # only postgres is supported
+    versions: ["14", "15", "16"]
+    default_version: "16"        # default: last listed version
+```
+
+Env overrides: `QA_RUNNER_LISTEN` overrides `listen`, `QA_RUNNER_WORKDIR` overrides `workdir`.
+
+Tokens must be at least 16 characters (trailing whitespace is trimmed). Prefer `token_file` and keep the config and token files readable only by the runner user (mode 0600). Tokens are never logged or printed.
 
 ## Seed command
 
