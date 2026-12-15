@@ -8,17 +8,36 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/wigy/qa-runner/internal/api"
+	"github.com/wigy/qa-runner/internal/config"
+	"github.com/wigy/qa-runner/internal/workspace"
 )
 
 func main() {
-	addr := os.Getenv("QA_RUNNER_LISTEN")
-	if addr == "" {
-		addr = ":8080"
+	cfg, err := config.Load(os.Getenv("QA_RUNNER_CONFIG"), os.Getenv)
+	if err != nil {
+		log.Fatalf("config: %v", err)
 	}
+	names := make([]string, 0, len(cfg.Credentials))
+	for _, c := range cfg.Credentials {
+		names = append(names, c.Name)
+	}
+	log.Printf("domain %s; limits: max_deployments=%d memory_mb=%d cpus=%v; credentials: %s",
+		cfg.Domain, cfg.Limits.MaxDeployments, cfg.Limits.MemoryMBPerDeployment,
+		cfg.Limits.CPUsPerDeployment, strings.Join(names, ", "))
+
+	addr := cfg.Listen
+	workdir := cfg.Workdir
+	wsm, err := workspace.New(workdir)
+	if err != nil {
+		log.Fatalf("workspace: %v", err)
+	}
+	_ = wsm // used by the Deployment Manager once wired in
+	log.Printf("workspace root: %s", workdir)
 
 	srv := &http.Server{
 		Addr:         addr,
