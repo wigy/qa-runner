@@ -1,10 +1,17 @@
 // Package api implements the qa-runner Control API.
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/wigy/qa-runner/internal/runner"
+)
 
 // Deps holds the dependencies of the API handlers. Later specs extend it.
-type Deps struct{}
+type Deps struct {
+	// Runner builds and runs deployments; may be nil.
+	Runner *runner.Runner
+}
 
 // NewServer builds the HTTP handler serving the Control API.
 func NewServer(deps Deps) http.Handler {

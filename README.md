@@ -102,3 +102,7 @@ Each deployment gets a subdomain of the wildcard domain, named
 - If the label is taken by another deployment, `-2`, `-3`, ... is appended
   (the suffix counts toward the 63-character limit). The first free label wins.
 - Releasing a deployment frees its label for reuse.
+
+## Docker requirement
+
+`internal/runner` builds and runs deployments by shelling out to the `docker` binary, so Docker must be installed and usable by the user running qa-runner. Each deployment gets its own bridge network `qa-<ID>` and a container `qa-<ID>-svc` with no published ports; the routing proxy must be able to reach container IPs on those networks. Build logs are written to `<QA_RUNNER_LOG_DIR>/<ID>/build.log` (default: a directory under the system temp dir) and are not deleted on teardown.

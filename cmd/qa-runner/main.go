@@ -14,6 +14,7 @@ import (
 
 	"github.com/wigy/qa-runner/internal/api"
 	"github.com/wigy/qa-runner/internal/config"
+	"github.com/wigy/qa-runner/internal/runner"
 	"github.com/wigy/qa-runner/internal/workspace"
 )
 
@@ -41,7 +42,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      api.NewServer(api.Deps{}),
+		Handler:      api.NewServer(api.Deps{Runner: runner.New(runner.NewDockerCLI(), os.Getenv("QA_RUNNER_LOG_DIR"))}),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	}
