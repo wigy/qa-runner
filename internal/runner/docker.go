@@ -153,7 +153,7 @@ func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return out, err
 	}
-	return out, nil
+	return out, err
 }
 
 func labelArgs(id string) []string {

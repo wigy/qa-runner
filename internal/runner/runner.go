@@ -242,12 +242,21 @@ func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 	r.update(d.ID, func(s *deployState) { s.started = true })
 	st, err := r.Engine.Inspect(ctx, id)
 	if err != nil {
-		return ServiceInfo{ContainerID: id}, fmt.Errorf("inspect container: %w", err)
+		r.cleanupStart(ctx, d.ID)
+		return ServiceInfo{}, fmt.Errorf("inspect container: %w", err)
 	}
 	if st.IP == "" {
-		return ServiceInfo{ContainerID: id}, errors.New("container has no IP on its network")
+		r.cleanupStart(ctx, d.ID)
+		return ServiceInfo{}, errors.New("container has no IP on its network")
 	}
 	return ServiceInfo{ContainerID: id, Host: st.IP, Port: d.Port}, nil
+}
+
+// cleanupStart removes the container and network after a failed Start so a
+// retry does not hit leftovers.
+func (r *Runner) cleanupStart(ctx context.Context, id string) {
+	_ = r.Engine.RemoveContainer(ctx, ContainerName(id))
+	_ = r.Engine.RemoveNetwork(ctx, NetworkName(id))
 }
 
 // Status reports the deployment's health.
@@ -329,11 +338,10 @@ func (r *Runner) Logs(id string) io.Reader {
 		if b, err := os.ReadFile(r.buildLogPath(id)); err == nil {
 			buf.Write(b)
 		}
-		if r.get(id) != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_ = r.Engine.Logs(ctx, ContainerName(id), &buf)
-		}
+		// Ask the engine even for IDs unknown to this process (restart).
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = r.Engine.Logs(ctx, ContainerName(id), &buf)
 	}
 	return &buf
 }

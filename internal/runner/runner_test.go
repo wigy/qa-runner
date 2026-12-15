@@ -257,3 +257,22 @@ func TestStatusAfterRestartAndFailedStart(t *testing.T) {
 		t.Fatalf("failed start: %v", h)
 	}
 }
+
+func TestStartCleansUpWhenNoIP(t *testing.T) {
+	f := &fakeEngine{state: ContainerState{Running: true}}
+	r := newRunner(t, f)
+	if _, err := r.Start(context.Background(), dep("a", 3000)); err == nil {
+		t.Fatal("want error")
+	}
+	if got := strings.Join(f.calls, ","); got != "run,rm,netrm" {
+		t.Fatalf("calls = %s", got)
+	}
+}
+
+func TestLogsAskEngineForUnknownDeployment(t *testing.T) {
+	r := newRunner(t, &fakeEngine{})
+	b, _ := io.ReadAll(r.Logs("zzz"))
+	if !strings.Contains(string(b), "runtime") {
+		t.Fatalf("logs = %q", b)
+	}
+}

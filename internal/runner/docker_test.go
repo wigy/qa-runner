@@ -157,3 +157,24 @@ func TestNotFoundOnlyForResourceCommands(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 }
+
+func TestNonzeroExitReturnsErrorWithStderr(t *testing.T) {
+	d := &DockerCLI{exec: func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("daemon says no"), &ExecError{Cmd: "docker", Err: errors.New("exit status 1"), Output: "daemon says no"}
+	}}
+	ctx := context.Background()
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "daemon says no") {
+			t.Errorf("%s: err = %v, want error with stderr", name, err)
+		}
+	}
+	id, err := d.Run(ctx, RunOpts{Name: "n", Image: "i", Network: "net"})
+	check("run", err)
+	if id != "" {
+		t.Errorf("run id = %q", id)
+	}
+	check("create network", d.CreateNetwork(ctx, "qa-a", "a"))
+	check("logs", d.Logs(ctx, "c", io.Discard))
+	check("build", d.Build(ctx, BuildOpts{}, io.Discard))
+}
