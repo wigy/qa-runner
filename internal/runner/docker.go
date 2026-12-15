@@ -1,0 +1,230 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"sort"
+	"strings"
+)
+
+// ErrNotFound means the container, image or network does not exist.
+var ErrNotFound = errors.New("not found")
+
+// BuildOpts are the inputs of Engine.Build.
+type BuildOpts struct {
+	Tag          string
+	Dockerfile   string // path of the Dockerfile
+	ContextDir   string // build context directory
+	DeploymentID string
+}
+
+// RunOpts are the inputs of Engine.Run.
+type RunOpts struct {
+	Name         string
+	Image        string
+	Network      string
+	DeploymentID string
+	Env          map[string]string
+	Command      []string
+	Memory       string // empty = unlimited
+	CPUs         string // empty = unlimited
+}
+
+// ContainerState is the subset of docker inspect used by the Runner.
+type ContainerState struct {
+	Status   string // created, running, exited, ...
+	Running  bool
+	ExitCode int
+	Health   string // "", starting, healthy or unhealthy
+	IP       string // IP on the deployment network
+}
+
+// Engine is the container engine abstraction, faked in tests.
+type Engine interface {
+	Build(ctx context.Context, o BuildOpts, logw io.Writer) error
+	Run(ctx context.Context, o RunOpts) (containerID string, err error)
+	Inspect(ctx context.Context, id string) (ContainerState, error)
+	Logs(ctx context.Context, id string, w io.Writer) error
+	Stop(ctx context.Context, id string) error
+	RemoveContainer(ctx context.Context, id string) error
+	RemoveImage(ctx context.Context, tag string) error
+	CreateNetwork(ctx context.Context, name, deploymentID string) error
+	RemoveNetwork(ctx context.Context, name string) error
+}
+
+// ExecError is a failed command; Output holds its stdout and stderr.
+type ExecError struct {
+	Cmd    string
+	Err    error
+	Output string
+}
+
+func (e *ExecError) Error() string {
+	return fmt.Sprintf("%s: %v: %s", e.Cmd, e.Err, strings.TrimSpace(e.Output))
+}
+
+func (e *ExecError) Unwrap() error { return e.Err }
+
+// execFunc runs a command and returns its combined output.
+type execFunc func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+func defaultExec(ctx context.Context, name string, args ...string) ([]byte, error) {
+	var buf bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		return buf.Bytes(), &ExecError{Cmd: name + " " + strings.Join(args, " "), Err: err, Output: buf.String()}
+	}
+	return buf.Bytes(), nil
+}
+
+// DockerCLI implements Engine with the docker binary.
+type DockerCLI struct {
+	exec execFunc
+}
+
+// NewDockerCLI returns an Engine running the docker binary from PATH.
+func NewDockerCLI() *DockerCLI { return &DockerCLI{exec: defaultExec} }
+
+func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := d.exec(ctx, "docker", args...)
+	if err != nil {
+		var ee *ExecError
+		text := err.Error()
+		if errors.As(err, &ee) {
+			text = ee.Output
+		}
+		low := strings.ToLower(text)
+		if strings.Contains(low, "no such") || strings.Contains(low, "not found") {
+			return out, fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+		return out, err
+	}
+	return out, nil
+}
+
+func labelArgs(id string) []string {
+	return []string{"--label", LabelManaged + "=1", "--label", LabelDeployment + "=" + id}
+}
+
+// Build runs docker build, writing its output to logw.
+func (d *DockerCLI) Build(ctx context.Context, o BuildOpts, logw io.Writer) error {
+	args := []string{"build", "-t", o.Tag, "-f", o.Dockerfile, "--label", LabelManaged + "=1", "--label", LabelDeployment + "=" + o.DeploymentID, o.ContextDir}
+	out, err := d.run(ctx, args...)
+	_, _ = logw.Write(out)
+	return err
+}
+
+// Run starts a detached container and returns its ID.
+func (d *DockerCLI) Run(ctx context.Context, o RunOpts) (string, error) {
+	args := []string{"run", "-d", "--name", o.Name, "--network", o.Network}
+	args = append(args, labelArgs(o.DeploymentID)...)
+	args = append(args, "--cap-drop=ALL", "--security-opt", "no-new-privileges")
+	if o.Memory != "" {
+		args = append(args, "--memory", o.Memory)
+	}
+	if o.CPUs != "" {
+		args = append(args, "--cpus", o.CPUs)
+	}
+	keys := make([]string, 0, len(o.Env))
+	for k := range o.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "-e", k+"="+o.Env[k])
+	}
+	args = append(args, o.Image)
+	args = append(args, o.Command...)
+	out, err := d.run(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Inspect returns the state of a container.
+func (d *DockerCLI) Inspect(ctx context.Context, id string) (ContainerState, error) {
+	out, err := d.run(ctx, "inspect", id)
+	if err != nil {
+		return ContainerState{}, err
+	}
+	var res []struct {
+		State struct {
+			Status   string
+			Running  bool
+			ExitCode int
+			Health   *struct{ Status string }
+		}
+		NetworkSettings struct {
+			Networks map[string]struct{ IPAddress string }
+		}
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return ContainerState{}, fmt.Errorf("parse docker inspect: %w", err)
+	}
+	if len(res) == 0 {
+		return ContainerState{}, fmt.Errorf("inspect %s: %w", id, ErrNotFound)
+	}
+	r := res[0]
+	st := ContainerState{Status: r.State.Status, Running: r.State.Running, ExitCode: r.State.ExitCode}
+	if r.State.Health != nil {
+		st.Health = r.State.Health.Status
+	}
+	names := make([]string, 0, len(r.NetworkSettings.Networks))
+	for n := range r.NetworkSettings.Networks {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if ip := r.NetworkSettings.Networks[n].IPAddress; ip != "" {
+			st.IP = ip
+			break
+		}
+	}
+	return st, nil
+}
+
+// Logs writes the container's logs to w.
+func (d *DockerCLI) Logs(ctx context.Context, id string, w io.Writer) error {
+	out, err := d.run(ctx, "logs", id)
+	_, _ = w.Write(out)
+	return err
+}
+
+// Stop stops a container.
+func (d *DockerCLI) Stop(ctx context.Context, id string) error {
+	_, err := d.run(ctx, "stop", id)
+	return err
+}
+
+// RemoveContainer force-removes a container.
+func (d *DockerCLI) RemoveContainer(ctx context.Context, id string) error {
+	_, err := d.run(ctx, "rm", "-f", id)
+	return err
+}
+
+// RemoveImage removes an image.
+func (d *DockerCLI) RemoveImage(ctx context.Context, tag string) error {
+	_, err := d.run(ctx, "rmi", tag)
+	return err
+}
+
+// CreateNetwork creates the deployment's bridge network.
+func (d *DockerCLI) CreateNetwork(ctx context.Context, name, deploymentID string) error {
+	args := append([]string{"network", "create", "--driver", "bridge"}, labelArgs(deploymentID)...)
+	_, err := d.run(ctx, append(args, name)...)
+	return err
+}
+
+// RemoveNetwork removes a network.
+func (d *DockerCLI) RemoveNetwork(ctx context.Context, name string) error {
+	_, err := d.run(ctx, "network", "rm", name)
+	return err
+}

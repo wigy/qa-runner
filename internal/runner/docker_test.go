@@ -1,0 +1,119 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type call struct {
+	name string
+	args []string
+}
+
+func fakeCLI(out string, err error) (*DockerCLI, *[]call) {
+	var calls []call
+	return &DockerCLI{exec: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, call{name, args})
+		return []byte(out), err
+	}}, &calls
+}
+
+func wantArgs(t *testing.T, calls *[]call, want ...string) {
+	t.Helper()
+	if len(*calls) != 1 || (*calls)[0].name != "docker" || !reflect.DeepEqual((*calls)[0].args, want) {
+		t.Fatalf("got %v, want docker %v", *calls, want)
+	}
+}
+
+func TestBuildArgs(t *testing.T) {
+	d, calls := fakeCLI("step 1\n", nil)
+	var log bytes.Buffer
+	err := d.Build(context.Background(), BuildOpts{Tag: "qa-runner/a:latest", Dockerfile: "/src/Dockerfile", ContextDir: "/src", DeploymentID: "a"}, &log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArgs(t, calls, "build", "-t", "qa-runner/a:latest", "-f", "/src/Dockerfile", "--label", "qa-runner=1", "--label", "qa-runner.deployment=a", "/src")
+	if log.String() != "step 1\n" {
+		t.Fatalf("log = %q", log.String())
+	}
+}
+
+func TestRunArgs(t *testing.T) {
+	o := RunOpts{Name: "qa-a-svc", Image: "qa-runner/a:latest", Network: "qa-a", DeploymentID: "a", Env: map[string]string{"B": "2", "A": "1"}, Command: []string{"serve", "--x"}}
+	d, calls := fakeCLI("abc123\n", nil)
+	id, err := d.Run(context.Background(), o)
+	if err != nil || id != "abc123" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+	wantArgs(t, calls, "run", "-d", "--name", "qa-a-svc", "--network", "qa-a",
+		"--label", "qa-runner=1", "--label", "qa-runner.deployment=a",
+		"--cap-drop=ALL", "--security-opt", "no-new-privileges",
+		"-e", "A=1", "-e", "B=2", "qa-runner/a:latest", "serve", "--x")
+
+	o.Memory, o.CPUs = "512m", "1.5"
+	d, calls = fakeCLI("x", nil)
+	if _, err := d.Run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join((*calls)[0].args, " ")
+	if !strings.Contains(got, "--memory 512m --cpus 1.5 -e A=1") {
+		t.Fatalf("limits missing: %s", got)
+	}
+	if strings.Contains(got, "-p ") || strings.Contains(got, "--publish") {
+		t.Fatalf("must not publish ports: %s", got)
+	}
+}
+
+func TestStopRemoveNetworkArgs(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		f    func(*DockerCLI) error
+		want []string
+	}{
+		{func(d *DockerCLI) error { return d.Stop(ctx, "c") }, []string{"stop", "c"}},
+		{func(d *DockerCLI) error { return d.RemoveContainer(ctx, "c") }, []string{"rm", "-f", "c"}},
+		{func(d *DockerCLI) error { return d.RemoveImage(ctx, "t") }, []string{"rmi", "t"}},
+		{func(d *DockerCLI) error { return d.RemoveNetwork(ctx, "n") }, []string{"network", "rm", "n"}},
+		{func(d *DockerCLI) error { return d.CreateNetwork(ctx, "n", "a") }, []string{"network", "create", "--driver", "bridge", "--label", "qa-runner=1", "--label", "qa-runner.deployment=a", "n"}},
+	}
+	for _, c := range cases {
+		d, calls := fakeCLI("", nil)
+		if err := c.f(d); err != nil {
+			t.Fatal(err)
+		}
+		wantArgs(t, calls, c.want...)
+	}
+}
+
+func TestErrorIncludesStderrAndNotFound(t *testing.T) {
+	_, err := defaultExec(context.Background(), "sh", "-c", "echo boom >&2; exit 3")
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+	d := &DockerCLI{exec: func(context.Context, string, ...string) ([]byte, error) {
+		return nil, &ExecError{Cmd: "docker rm", Err: errors.New("exit status 1"), Output: "Error: No such container: c"}
+	}}
+	err = d.RemoveContainer(context.Background(), "c")
+	if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "No such container") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInspectParse(t *testing.T) {
+	js := `[{"State":{"Status":"running","Running":true,"ExitCode":0,"Health":{"Status":"healthy"}},
+	"NetworkSettings":{"Networks":{"qa-a":{"IPAddress":"172.20.0.2"}}}}]`
+	d, calls := fakeCLI(js, nil)
+	st, err := d.Inspect(context.Background(), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArgs(t, calls, "inspect", "c")
+	want := ContainerState{Status: "running", Running: true, Health: "healthy", IP: "172.20.0.2"}
+	if st != want {
+		t.Fatalf("got %+v", st)
+	}
+}
