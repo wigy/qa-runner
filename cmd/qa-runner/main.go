@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wigy/qa-runner/internal/api"
+	"github.com/wigy/qa-runner/internal/workspace"
 )
 
 func main() {
@@ -19,6 +20,17 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
+
+	workdir := os.Getenv("QA_RUNNER_WORKDIR")
+	if workdir == "" {
+		workdir = "/var/lib/qa-runner/workspaces"
+	}
+	wsm, err := workspace.New(workdir)
+	if err != nil {
+		log.Fatalf("workspace: %v", err)
+	}
+	_ = wsm // used by the Deployment Manager once wired in
+	log.Printf("workspace root: %s", workdir)
 
 	srv := &http.Server{
 		Addr:         addr,

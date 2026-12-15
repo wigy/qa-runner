@@ -14,6 +14,8 @@ Test:
 
 The service listens on `QA_RUNNER_LISTEN` (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
 
+Per-deployment workspaces (checked-out source in `<id>/src`, temporary credentials in `<id>/secrets`) live under `QA_RUNNER_WORKDIR` (default `/var/lib/qa-runner/workspaces`, created with mode 0700). Deployment IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+
 ## Seed command
 
 After the service and its dependencies have started and before a deployment is reported running, the Test Data Initializer (`internal/seed`) runs the project's seed command inside the service container via `sh -c`.
