@@ -63,10 +63,9 @@ func (f *fakeEngine) RemoveNetwork(ctx context.Context, name string) error {
 	return f.rmErr
 }
 
-func newRunner(f *fakeEngine) *Runner {
-	r := New(f, "")
-	r.LogDir = os.TempDir() + "/qa-runner-test-" + strconv.Itoa(os.Getpid())
-	return r
+func newRunner(t *testing.T, f *fakeEngine) *Runner {
+	t.Helper()
+	return New(f, t.TempDir())
 }
 
 func dep(id string, port int) Deployment {
@@ -75,7 +74,7 @@ func dep(id string, port int) Deployment {
 
 func TestStartReturnsInspectAddress(t *testing.T) {
 	f := &fakeEngine{state: ContainerState{Running: true, IP: "172.20.0.5"}}
-	r := newRunner(f)
+	r := newRunner(t, f)
 	info, err := r.Start(context.Background(), dep("a", 3000))
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +90,7 @@ func TestStartReturnsInspectAddress(t *testing.T) {
 
 func TestSeparateNetworks(t *testing.T) {
 	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.2.3.4"}}
-	r := newRunner(f)
+	r := newRunner(t, f)
 	for _, id := range []string{"a", "b"} {
 		if _, err := r.Start(context.Background(), dep(id, 80)); err != nil {
 			t.Fatal(err)
@@ -103,7 +102,7 @@ func TestSeparateNetworks(t *testing.T) {
 }
 
 func TestInvalidInput(t *testing.T) {
-	r := newRunner(&fakeEngine{})
+	r := newRunner(t, &fakeEngine{})
 	if _, err := r.Start(context.Background(), dep("Bad_ID", 80)); err == nil {
 		t.Fatal("want id error")
 	}
@@ -116,8 +115,7 @@ func TestInvalidInput(t *testing.T) {
 
 func TestBuildSuccessAndFailure(t *testing.T) {
 	f := &fakeEngine{}
-	r := newRunner(f)
-	defer os.RemoveAll(r.LogDir)
+	r := newRunner(t, f)
 	if err := r.Build(context.Background(), dep("a", 80)); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +146,7 @@ func TestBuildSuccessAndFailure(t *testing.T) {
 
 func TestTeardownIdempotentAndContinues(t *testing.T) {
 	f := &fakeEngine{stopErr: errors.New("stop failed")}
-	r := newRunner(f)
+	r := newRunner(t, f)
 	err := r.Teardown(context.Background(), "a")
 	if err == nil || !strings.Contains(err.Error(), "stop failed") {
 		t.Fatalf("err = %v", err)
@@ -183,7 +181,7 @@ func TestStatusMapping(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRunner(&fakeEngine{state: c.st, inspErr: c.err})
+			r := newRunner(t, &fakeEngine{state: c.st, inspErr: c.err})
 			r.dial = func(context.Context, string) error {
 				if c.dial {
 					return nil
@@ -200,7 +198,7 @@ func TestStatusMapping(t *testing.T) {
 }
 
 func TestStatusBuilding(t *testing.T) {
-	r := newRunner(&fakeEngine{})
+	r := newRunner(t, &fakeEngine{})
 	r.update("a", func(s *deployState) { s.building = true })
 	if h, _ := r.Status(context.Background(), "a"); h != HealthBuilding {
 		t.Fatalf("got %v", h)
@@ -211,7 +209,7 @@ func TestTCPProbe(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	host, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portStr)
-	r := newRunner(&fakeEngine{state: ContainerState{Running: true, IP: host}})
+	r := newRunner(t, &fakeEngine{state: ContainerState{Running: true, IP: host}})
 	r.update("a", func(s *deployState) { s.dep = dep("a", port) })
 	if h, _ := r.Status(context.Background(), "a"); h != HealthRunning {
 		t.Fatalf("open port: %v", h)
@@ -224,7 +222,7 @@ func TestTCPProbe(t *testing.T) {
 
 func TestStatusDuringBuildNoRace(t *testing.T) {
 	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.1.1.1"}}
-	r := newRunner(f)
+	r := newRunner(t, f)
 	r.dial = func(context.Context, string) error { return nil }
 	done := make(chan struct{})
 	go func() {
@@ -241,5 +239,21 @@ func TestStatusDuringBuildNoRace(t *testing.T) {
 			return
 		default:
 		}
+	}
+}
+
+func TestStatusAfterRestartAndFailedStart(t *testing.T) {
+	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.1.1.1"}}
+	r := newRunner(t, f)
+	if h, err := r.Status(context.Background(), "a"); err != nil || h != HealthRunning {
+		t.Fatalf("unknown id with running container: %v %v", h, err)
+	}
+	f.inspErr = ErrNotFound
+	if h, _ := r.Status(context.Background(), "a"); h != HealthStopped {
+		t.Fatalf("missing container: %v", h)
+	}
+	r.update("b", func(s *deployState) { s.startErr = errors.New("run failed") })
+	if h, _ := r.Status(context.Background(), "b"); h != HealthFailed {
+		t.Fatalf("failed start: %v", h)
 	}
 }

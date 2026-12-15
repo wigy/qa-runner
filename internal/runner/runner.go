@@ -86,6 +86,7 @@ type deployState struct {
 	building bool
 	buildErr error
 	started  bool
+	startErr error
 }
 
 // Runner builds and runs deployments through an Engine.
@@ -209,7 +210,15 @@ func (r *Runner) Start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 	if d.Port <= 0 || d.Port > 65535 {
 		return ServiceInfo{}, fmt.Errorf("invalid port %d", d.Port)
 	}
-	r.update(d.ID, func(s *deployState) { s.dep = d })
+	r.update(d.ID, func(s *deployState) { s.dep = d; s.startErr = nil })
+	info, err := r.start(ctx, d)
+	if err != nil {
+		r.update(d.ID, func(s *deployState) { s.startErr = err })
+	}
+	return info, err
+}
+
+func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 	network := NetworkName(d.ID)
 	if err := r.Engine.CreateNetwork(ctx, network, d.ID); err != nil {
 		return ServiceInfo{}, fmt.Errorf("create network: %w", err)
@@ -243,14 +252,18 @@ func (r *Runner) Start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 
 // Status reports the deployment's health.
 func (r *Runner) Status(ctx context.Context, id string) (Health, error) {
+	if !idRe.MatchString(id) {
+		return "", fmt.Errorf("invalid deployment id %q", id)
+	}
 	s := r.get(id)
 	if s == nil {
-		return HealthStopped, nil
+		// Unknown to this process (e.g. after a restart): ask the engine.
+		s = &deployState{}
 	}
 	if s.building {
 		return HealthBuilding, nil
 	}
-	if s.buildErr != nil {
+	if s.buildErr != nil || s.startErr != nil {
 		return HealthFailed, nil
 	}
 	st, err := r.Engine.Inspect(ctx, ContainerName(id))
@@ -282,8 +295,12 @@ func (r *Runner) mapState(ctx context.Context, st ContainerState, port int) Heal
 	case "starting":
 		return HealthStarting
 	}
-	if st.IP == "" || port == 0 {
+	if st.IP == "" {
 		return HealthStarting
+	}
+	if port == 0 {
+		// Port unknown (state lost on restart): cannot probe.
+		return HealthRunning
 	}
 	dial := r.dial
 	if dial == nil {

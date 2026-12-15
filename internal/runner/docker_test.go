@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -115,5 +116,44 @@ func TestInspectParse(t *testing.T) {
 	want := ContainerState{Status: "running", Running: true, Health: "healthy", IP: "172.20.0.2"}
 	if st != want {
 		t.Fatalf("got %+v", st)
+	}
+}
+
+func TestBuildStreamsOutput(t *testing.T) {
+	var gotArgs []string
+	d := &DockerCLI{stream: func(ctx context.Context, w io.Writer, name string, args ...string) error {
+		gotArgs = args
+		io.WriteString(w, "line 1\n")
+		if w.(*bytes.Buffer).String() != "line 1\n" {
+			t.Error("output not visible while build runs")
+		}
+		return errors.New("failed")
+	}}
+	var log bytes.Buffer
+	if err := d.Build(context.Background(), BuildOpts{Tag: "t", Dockerfile: "/d", ContextDir: "/c", DeploymentID: "a"}, &log); err == nil {
+		t.Fatal("want error")
+	}
+	if gotArgs[0] != "build" || log.String() != "line 1\n" {
+		t.Fatalf("args=%v log=%q", gotArgs, log.String())
+	}
+}
+
+func TestDefaultStreamWritesAndKeepsTail(t *testing.T) {
+	var log bytes.Buffer
+	err := defaultStream(context.Background(), &log, "sh", "-c", "echo out; echo boom >&2; exit 2")
+	if err == nil || !strings.Contains(err.Error(), "boom") || !strings.Contains(log.String(), "out") {
+		t.Fatalf("err=%v log=%q", err, log.String())
+	}
+}
+
+func TestNotFoundOnlyForResourceCommands(t *testing.T) {
+	d := &DockerCLI{exec: func(context.Context, string, ...string) ([]byte, error) {
+		return nil, &ExecError{Cmd: "docker", Err: errors.New("exit 1"), Output: "/bin/sh: foo: not found"}
+	}}
+	if err := d.Build(context.Background(), BuildOpts{}, io.Discard); errors.Is(err, ErrNotFound) {
+		t.Fatalf("build error wrongly ErrNotFound: %v", err)
+	}
+	if err := d.Stop(context.Background(), "c"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stop: %v", err)
 	}
 }

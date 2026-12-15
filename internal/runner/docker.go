@@ -84,17 +84,64 @@ func defaultExec(ctx context.Context, name string, args ...string) ([]byte, erro
 	return buf.Bytes(), nil
 }
 
+// streamFunc runs a command, streaming its combined stdout and stderr to w.
+type streamFunc func(ctx context.Context, w io.Writer, name string, args ...string) error
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func defaultStream(ctx context.Context, w io.Writer, name string, args ...string) error {
+	tail := &tailBuffer{max: 4096}
+	mw := io.MultiWriter(w, tail)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = mw
+	cmd.Stderr = mw
+	if err := cmd.Run(); err != nil {
+		return &ExecError{Cmd: name + " " + strings.Join(args, " "), Err: err, Output: string(tail.buf)}
+	}
+	return nil
+}
+
 // DockerCLI implements Engine with the docker binary.
 type DockerCLI struct {
 	exec execFunc
+	// stream is used by Build to stream output; when nil Build uses exec and
+	// writes the output after the command ends.
+	stream streamFunc
 }
 
 // NewDockerCLI returns an Engine running the docker binary from PATH.
-func NewDockerCLI() *DockerCLI { return &DockerCLI{exec: defaultExec} }
+func NewDockerCLI() *DockerCLI { return &DockerCLI{exec: defaultExec, stream: defaultStream} }
+
+// notFoundCmd reports whether a "not found" failure of the docker command
+// means a missing resource.
+func notFoundCmd(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "stop", "rm", "rmi", "inspect":
+		return true
+	case "network":
+		return len(args) > 1 && args[1] == "rm"
+	}
+	return false
+}
 
 func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := d.exec(ctx, "docker", args...)
-	if err != nil {
+	if err != nil && notFoundCmd(args) {
 		var ee *ExecError
 		text := err.Error()
 		if errors.As(err, &ee) {
@@ -116,6 +163,12 @@ func labelArgs(id string) []string {
 // Build runs docker build, writing its output to logw.
 func (d *DockerCLI) Build(ctx context.Context, o BuildOpts, logw io.Writer) error {
 	args := []string{"build", "-t", o.Tag, "-f", o.Dockerfile, "--label", LabelManaged + "=1", "--label", LabelDeployment + "=" + o.DeploymentID, o.ContextDir}
+	if d.stream != nil {
+		if err := d.stream(ctx, logw, "docker", args...); err != nil {
+			return err
+		}
+		return nil
+	}
 	out, err := d.run(ctx, args...)
 	_, _ = logw.Write(out)
 	return err
