@@ -221,6 +221,9 @@ func overlay(cfg *Config, raw *rawConfig) []Problem {
 // ValidateToken returns the name of the credential matching token. It
 // compares against every credential in constant time per comparison.
 func (c *Config) ValidateToken(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
 	name, ok := "", false
 	for _, cr := range c.Credentials {
 		if subtle.ConstantTimeCompare([]byte(token), []byte(cr.Token)) == 1 && !ok {

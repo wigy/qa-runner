@@ -121,8 +121,7 @@ func (c *Config) problems() []Problem {
 			add(f+".name", "duplicate credential name %q", cr.Name)
 		}
 		seen[cr.Name] = true
-		// An empty token means a source problem was already reported by Load.
-		if cr.Token != "" && len(strings.TrimRight(cr.Token, " \t\r\n")) < minTokenLen {
+		if len(strings.TrimRight(cr.Token, " \t\r\n")) < minTokenLen {
 			add(f+".token", "must be at least %d characters", minTokenLen)
 		}
 	}

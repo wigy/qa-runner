@@ -152,6 +152,7 @@ func TestValidateProblems(t *testing.T) {
 		{"short token", short, []string{"credentials[0].token"}},
 		{"both token and file", "domain: qa.example.com\ncredentials:\n  - {name: a, token: " + tok + ", token_file: /x}\n", []string{"credentials[0]"}},
 		{"neither token nor file", "domain: qa.example.com\ncredentials:\n  - {name: a}\n", []string{"credentials[0]"}},
+		{"whitespace-only inline token", "domain: qa.example.com\ncredentials:\n  - {name: a, token: \"   \"}\n", []string{"credentials[0].token"}},
 		{"missing token file", "domain: qa.example.com\ncredentials:\n  - {name: a, token_file: /nonexistent/tok}\n", []string{"credentials[0].token_file"}},
 		{"unknown sidecar", minimal + "sidecars:\n  mysql: {versions: [\"8\"]}\n", []string{"sidecars.mysql"}},
 		{"empty versions", minimal + "sidecars:\n  postgres: {versions: []}\n", []string{"sidecars.postgres.versions"}},
@@ -209,6 +210,23 @@ func TestValidateToken(t *testing.T) {
 		if name, ok := cfg.ValidateToken(bad); ok || name != "" {
 			t.Errorf("%q accepted as %q", bad, name)
 		}
+	}
+}
+
+func TestBlankTokenFileRejected(t *testing.T) {
+	tf := writeFile(t, "blank.token", "\n")
+	_, err := Load(writeFile(t, "c.yml", "domain: qa.example.com\ncredentials:\n  - {name: a, token_file: "+tf+"}\n"), noEnv)
+	var ve *ValidationError
+	if !errors.As(err, &ve) || !strings.Contains(err.Error(), "credentials[0].token") {
+		t.Fatalf("expected token problem, got %v", err)
+	}
+	// A config with an empty credential must never accept the empty token.
+	cfg := &Config{Credentials: []Credential{{Name: "a"}}}
+	if _, ok := cfg.ValidateToken(""); ok {
+		t.Error("empty token accepted")
+	}
+	if cfg.Validate() == nil {
+		t.Error("empty token passed Validate")
 	}
 }
 
