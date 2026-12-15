@@ -88,3 +88,17 @@ service:                   # exactly one service for now
 ```
 
 Environment injected by the runner: `QA_PUBLIC_URL`, `QA_DEPLOYMENT_ID`, `QA_GIT_HASH` and `QA_PROJECT` (service and seed command), and for each sidecar `<name>` the variables `QA_SIDECAR_<NAME>_URL`, `_HOST`, `_PORT`, `_USER`, `_PASSWORD` and `_DATABASE` (`<NAME>` is the uppercased name). Without `ready`, the service is ready when its TCP port accepts connections. A future version 2 may add `services:`; version 1 manifests stay valid.
+
+## Routing
+
+Each deployment gets a subdomain of the wildcard domain, named
+`<short-hash>-<project-slug>`, e.g. `abc123def456-myproj.qa.example.com`.
+
+- The short hash is the first 12 characters of the git hash, lowercased.
+- The project slug is the lowercased project name; each run of characters
+  outside `[a-z0-9]` becomes a single `-`, leading and trailing `-` are
+  trimmed, and an empty result becomes `app`.
+- The label is at most 63 characters; the slug is truncated as needed.
+- If the label is taken by another deployment, `-2`, `-3`, ... is appended
+  (the suffix counts toward the 63-character limit). The first free label wins.
+- Releasing a deployment frees its label for reuse.
