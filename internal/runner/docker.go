@@ -70,18 +70,19 @@ func (e *ExecError) Error() string {
 
 func (e *ExecError) Unwrap() error { return e.Err }
 
-// execFunc runs a command and returns its combined output.
+// execFunc runs a command and returns its stdout. On failure the error is an
+// *ExecError whose Output holds stderr (and stdout).
 type execFunc func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 func defaultExec(ctx context.Context, name string, args ...string) ([]byte, error) {
-	var buf bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return buf.Bytes(), &ExecError{Cmd: name + " " + strings.Join(args, " "), Err: err, Output: buf.String()}
+		return stdout.Bytes(), &ExecError{Cmd: name + " " + strings.Join(args, " "), Err: err, Output: stderr.String() + stdout.String()}
 	}
-	return buf.Bytes(), nil
+	return stdout.Bytes(), nil
 }
 
 // streamFunc runs a command, streaming its combined stdout and stderr to w.
@@ -246,6 +247,11 @@ func (d *DockerCLI) Inspect(ctx context.Context, id string) (ContainerState, err
 
 // Logs writes the container's logs to w.
 func (d *DockerCLI) Logs(ctx context.Context, id string, w io.Writer) error {
+	if d.stream != nil {
+		// docker logs replays the container's stderr on its own stderr, so
+		// stream both.
+		return d.stream(ctx, w, "docker", "logs", id)
+	}
 	out, err := d.run(ctx, "logs", id)
 	_, _ = w.Write(out)
 	return err

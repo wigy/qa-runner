@@ -173,6 +173,7 @@ func TestStatusMapping(t *testing.T) {
 		{"created", ContainerState{Status: "created"}, nil, false, HealthStarting},
 		{"exit0", ContainerState{Status: "exited"}, nil, false, HealthStopped},
 		{"exit1", ContainerState{Status: "exited", ExitCode: 1}, nil, false, HealthFailed},
+		{"paused", ContainerState{Status: "paused", Running: true, IP: "10.0.0.2"}, nil, false, HealthStopped},
 		{"healthcheck starting", ContainerState{Running: true, Health: "starting", IP: "1.1.1.1"}, nil, true, HealthStarting},
 		{"healthcheck healthy", ContainerState{Running: true, Health: "healthy", IP: "1.1.1.1"}, nil, false, HealthRunning},
 		{"healthcheck unhealthy", ContainerState{Running: true, Health: "unhealthy"}, nil, true, HealthFailed},

@@ -85,7 +85,6 @@ type deployState struct {
 	dep      Deployment
 	building bool
 	buildErr error
-	started  bool
 	startErr error
 }
 
@@ -239,7 +238,6 @@ func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 		_ = r.Engine.RemoveNetwork(ctx, network)
 		return ServiceInfo{}, fmt.Errorf("run container: %w", err)
 	}
-	r.update(d.ID, func(s *deployState) { s.started = true })
 	st, err := r.Engine.Inspect(ctx, id)
 	if err != nil {
 		r.cleanupStart(ctx, d.ID)
@@ -286,6 +284,10 @@ func (r *Runner) Status(ctx context.Context, id string) (Health, error) {
 }
 
 func (r *Runner) mapState(ctx context.Context, st ContainerState, port int) Health {
+	if st.Status == "paused" {
+		// docker reports Running=true for paused containers.
+		return HealthStopped
+	}
 	if !st.Running {
 		switch {
 		case st.Status == "created" || st.Status == "restarting":

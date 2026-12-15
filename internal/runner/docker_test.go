@@ -178,3 +178,20 @@ func TestNonzeroExitReturnsErrorWithStderr(t *testing.T) {
 	check("logs", d.Logs(ctx, "c", io.Discard))
 	check("build", d.Build(ctx, BuildOpts{}, io.Discard))
 }
+
+func TestDefaultExecKeepsStderrOutOfStdout(t *testing.T) {
+	out, err := defaultExec(context.Background(), "sh", "-c", "echo 'WARNING: swap limit' >&2; echo abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "abc123" {
+		t.Fatalf("stdout = %q", got)
+	}
+	d := &DockerCLI{exec: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return defaultExec(ctx, "sh", "-c", "echo 'WARNING: swap limit' >&2; echo abc123")
+	}}
+	id, err := d.Run(context.Background(), RunOpts{Name: "n", Image: "i", Network: "net", DeploymentID: "a"})
+	if err != nil || id != "abc123" {
+		t.Fatalf("id = %q, err = %v", id, err)
+	}
+}
