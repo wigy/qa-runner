@@ -1,0 +1,5 @@
+/qa-runner
+/bin/
+*.exe
+*.test
+*.out
