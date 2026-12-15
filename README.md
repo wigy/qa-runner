@@ -12,6 +12,8 @@ Test:
 
     go test ./...
 
+CI runs `go vet ./...` and `go test -race ./...`.
+
 The service listens on `listen` from the config (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
 
 Per-deployment workspaces (checked-out source in `<id>/src`, temporary credentials in `<id>/secrets`) live under `workdir` from the config (default `/var/lib/qa-runner/workspaces`, created with mode 0700). Deployment IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.

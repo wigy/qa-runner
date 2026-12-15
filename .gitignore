@@ -1,5 +1,6 @@
 /qa-runner
-/bin/
+bin/
 *.exe
 *.test
 *.out
+data/
