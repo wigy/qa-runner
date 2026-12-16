@@ -8,11 +8,16 @@ Build:
 
     go build ./cmd/qa-runner
 
+The runner embeds a static `qa-supervisor` binary (`go:embed`), so build it first. `make build` does both:
+
+    make supervisor   # CGO_ENABLED=0 build of ./cmd/qa-supervisor into internal/runner/embedded/
+    make build
+
 Test:
 
-    go test ./...
+    make test         # or `go test ./...`
 
-CI runs `go vet ./...` and `go test -race ./...`.
+CI runs `make supervisor`, `go vet ./...` and `go test -race ./...`. Without the embedded binary everything compiles and tests pass, but deployments with extra processes fail to start.
 
 The service listens on `listen` from the config (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
 
@@ -146,3 +151,15 @@ curl -X POST localhost:8080/v1/deployments/$ID/restart -H "Authorization: Bearer
 ```
 
 Every launch creates a new deployment. Credentials are never returned.
+
+### Extra processes
+
+`Deployment.Processes` (`name` + shell `command`) run inside the single service container next to the main process. When there are none, the container is started with plain `docker run` and no supervisor is involved.
+
+Otherwise Start creates the container with `docker create`, copies the embedded `qa-supervisor` to `/qa-supervisor` with `docker cp`, overrides the entrypoint to it and starts it. The supervisor gets `QA_PROCESSES`, a JSON list of `{name, command}` whose first entry is the main process: the image's entrypoint followed by `Command` (or the image's `Cmd`), resolved by the runner from `docker inspect`.
+
+- Each process runs with `sh -c`; its stdout/stderr lines are prefixed `[name] ` (the main process is `main`).
+- SIGTERM is forwarded to all processes; after 10 s the rest are killed.
+- When the main process exits, the others are stopped and the supervisor exits with the main's exit code.
+- An extra process exiting non-zero is restarted up to 3 times, 1 s apart; after that the supervisor exits 1, so the deployment shows as `failed`. An extra exiting 0 is not restarted.
+- **Limit:** the image must contain a POSIX `sh`. Start checks this (`docker run --entrypoint sh <image> -c true`) and fails with a clear error otherwise. The image's original ENTRYPOINT/CMD must be set or `Command` given.
