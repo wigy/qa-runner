@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,12 +64,13 @@ type Manager struct {
 	d     Deps
 	log   *slog.Logger
 
-	mu     sync.Mutex
-	cond   *sync.Cond
-	queue  []*job
-	jobs   map[string]*job
-	closed bool
-	wg     sync.WaitGroup
+	mu      sync.Mutex
+	cond    *sync.Cond
+	queue   []*job
+	jobs    map[string]*job
+	tearing map[string]bool // teardowns in progress, guarded by mu
+	closed  bool
+	wg      sync.WaitGroup
 }
 
 // NewManager creates a Manager and starts its workers.
@@ -86,7 +88,7 @@ func NewManager(cfg Config, store Store, deps Deps) *Manager {
 	if cfg.Workers < 1 {
 		cfg.Workers = 1
 	}
-	m := &Manager{cfg: cfg, store: store, d: deps, log: log, jobs: map[string]*job{}}
+	m := &Manager{cfg: cfg, store: store, d: deps, log: log, jobs: map[string]*job{}, tearing: map[string]bool{}}
 	m.cond = sync.NewCond(&m.mu)
 	for i := 0; i < cfg.Workers; i++ {
 		m.wg.Add(1)
@@ -125,6 +127,8 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (*Deployment, e
 		}
 	}
 	// Jobs beyond the free slots have to wait in the queue.
+	// (Differs from the spec's "queued >= MaxQueue": free slots mean the new
+	// job would not actually wait, so only the overflow counts against the queue.)
 	if used+queued+1-m.cfg.MaxDeployments > m.cfg.MaxQueue {
 		return nil, ErrQueueFull
 	}
@@ -174,7 +178,7 @@ func (m *Manager) ExpireDue(ctx context.Context, now time.Time) (int, error) {
 	n := 0
 	var errs []error
 	for _, d := range all {
-		if !d.IsActive() || d.State == Stopping || d.ExpiresAt.After(now) {
+		if !d.IsActive() || d.ExpiresAt.After(now) {
 			continue
 		}
 		if err := m.teardown(ctx, d.ID, Expired); err != nil {
@@ -209,18 +213,28 @@ func (m *Manager) teardown(ctx context.Context, id string, final State) error {
 		m.mu.Unlock()
 		return err
 	}
-	if d.IsTerminal() || d.State == Stopping {
+	if d.IsTerminal() || m.tearing[id] {
 		m.mu.Unlock()
 		return nil
 	}
-	if err := d.Transition(Stopping, m.d.Now()); err != nil {
-		m.mu.Unlock()
-		return err
+	// A Stopping record without a teardown in progress was left behind by an
+	// interrupted teardown; resume it so cleanup is re-run.
+	if d.State != Stopping {
+		if err := d.Transition(Stopping, m.d.Now()); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		if err := m.store.Update(ctx, d); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 	}
-	if err := m.store.Update(ctx, d); err != nil {
+	m.tearing[id] = true
+	defer func() {
+		m.mu.Lock()
+		delete(m.tearing, id)
 		m.mu.Unlock()
-		return err
-	}
+	}()
 	j := m.jobs[id]
 	started := false
 	if j != nil {
@@ -379,7 +393,11 @@ func (m *Manager) run(j *job) {
 func stageErr(stage string, err error, secret string) error {
 	msg := err.Error()
 	if secret != "" {
-		msg = strings.ReplaceAll(msg, secret, "[redacted]")
+		for _, v := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret)} {
+			if v != "" {
+				msg = strings.ReplaceAll(msg, v, "[redacted]")
+			}
+		}
 	}
 	return fmt.Errorf("%s: %s", stage, msg)
 }

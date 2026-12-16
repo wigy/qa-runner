@@ -363,3 +363,24 @@ func TestCredentialsNotLeaked(t *testing.T) {
 		t.Error("String leaks")
 	}
 }
+
+func TestStopResumesInterruptedTeardown(t *testing.T) {
+	e := newEnv(t, nil)
+	d := e.launch(t)
+	e.waitState(t, d.ID, Running)
+	// Simulate a teardown that saved Stopping and then died.
+	cur, _ := e.m.store.Get(ctx, d.ID)
+	if err := cur.Transition(Stopping, e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.m.store.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.m.Stop(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.assertCleaned(t, d.ID, 1)
+	if got, _ := e.m.Get(ctx, d.ID); got.State != Stopped {
+		t.Errorf("state %s", got.State)
+	}
+}
