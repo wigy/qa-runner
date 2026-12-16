@@ -35,6 +35,7 @@ type RunOpts struct {
 	CPUs         string   // empty = unlimited
 	Aliases      []string // extra network aliases
 	Volumes      []Volume // named volumes to mount
+	CapAdd       []string // capabilities added back after --cap-drop=ALL
 }
 
 // Volume is a named volume mounted into a container. The volume is created
@@ -192,6 +193,9 @@ func (d *DockerCLI) Run(ctx context.Context, o RunOpts) (string, error) {
 	args := []string{"run", "-d", "--name", o.Name, "--network", o.Network}
 	args = append(args, labelArgs(o.DeploymentID)...)
 	args = append(args, "--cap-drop=ALL", "--security-opt", "no-new-privileges")
+	for _, c := range o.CapAdd {
+		args = append(args, "--cap-add", c)
+	}
 	for _, a := range o.Aliases {
 		args = append(args, "--network-alias", a)
 	}

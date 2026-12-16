@@ -71,7 +71,7 @@ func TestStartOrderAndOpts(t *testing.T) {
 	if _, err := pgRunner(t, f).Start(context.Background(), d); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"network", "run qa-a-postgres", "exec qa-a-postgres pg_isready -U app", "run qa-a-svc"}
+	want := []string{"network", "run qa-a-postgres", "exec qa-a-postgres pg_isready -h 127.0.0.1 -U app", "run qa-a-svc"}
 	if strings.Join(f.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %v", f.calls)
 	}
@@ -114,11 +114,9 @@ func TestReadinessTimeoutCleansUp(t *testing.T) {
 
 func TestServiceRunFailureRedactsPassword(t *testing.T) {
 	f := &fakeEngine{}
-	f.runErr = map[string]error{}
 	r := pgRunner(t, f)
 	// Make the service run fail with an error that echoes the password.
 	var pw string
-	f.runErr["qa-a-svc"] = nil
 	eng := &leakyEngine{fakeEngine: f, pw: &pw}
 	r.Engine = eng
 	_, err := r.Start(context.Background(), pgDep("16"))

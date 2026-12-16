@@ -230,7 +230,7 @@ func (r *Runner) Start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 	network := NetworkName(d.ID)
 	if err := r.Engine.CreateNetwork(ctx, network, d.ID); err != nil {
-		r.removeResources(ctx, d.ID)
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, fmt.Errorf("create network: %w", err)
 	}
 	env := d.Env
@@ -239,7 +239,7 @@ func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 		sc := d.Sidecars[0].withDefaults()
 		var err error
 		if secret, err = r.startPostgres(ctx, d.ID, sc); err != nil {
-			r.removeResources(ctx, d.ID)
+			r.cleanupFailed(d.ID)
 			return ServiceInfo{}, redact(err, secret)
 		}
 		env = postgresEnv(d.Env, sc, secret)
@@ -255,16 +255,16 @@ func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 		CPUs:         r.Limits.CPUs,
 	})
 	if err != nil {
-		r.removeResources(ctx, d.ID)
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, redact(fmt.Errorf("run container: %w", err), secret)
 	}
 	st, err := r.Engine.Inspect(ctx, id)
 	if err != nil {
-		r.removeResources(ctx, d.ID)
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, fmt.Errorf("inspect container: %w", err)
 	}
 	if st.IP == "" {
-		r.removeResources(ctx, d.ID)
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, errors.New("container has no IP on its network")
 	}
 	return ServiceInfo{ContainerID: id, Host: st.IP, Port: d.Port}, nil
@@ -373,6 +373,14 @@ func (r *Runner) Teardown(ctx context.Context, id string) error {
 	delete(r.state, id)
 	r.mu.Unlock()
 	return err
+}
+
+// cleanupFailed removes the partial resources of a failed Start. It does not
+// inherit the caller's cancellation, which may be why Start failed.
+func (r *Runner) cleanupFailed(id string) {
+	cctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_ = r.removeResources(cctx, id)
 }
 
 // removeResources removes the deployment's containers, sidecar, volume and

@@ -200,7 +200,7 @@ func TestDefaultExecKeepsStderrOutOfStdout(t *testing.T) {
 
 func TestRunSidecarArgs(t *testing.T) {
 	o := RunOpts{Name: "qa-a-postgres", Image: "postgres:16", Network: "qa-a", DeploymentID: "a",
-		Aliases: []string{"postgres"}, Volumes: []Volume{{Name: "qa-a-pgdata", Path: "/var/lib/postgresql/data"}}}
+		Aliases: []string{"postgres"}, CapAdd: []string{"CHOWN", "SETUID"}, Volumes: []Volume{{Name: "qa-a-pgdata", Path: "/var/lib/postgresql/data"}}}
 	d, calls := fakeCLI("x", nil)
 	if _, err := d.Run(context.Background(), o); err != nil {
 		t.Fatal(err)
@@ -208,6 +208,7 @@ func TestRunSidecarArgs(t *testing.T) {
 	wantArgs(t, calls, "run", "-d", "--name", "qa-a-postgres", "--network", "qa-a",
 		"--label", "qa-runner=1", "--label", "qa-runner.deployment=a",
 		"--cap-drop=ALL", "--security-opt", "no-new-privileges",
+		"--cap-add", "CHOWN", "--cap-add", "SETUID",
 		"--network-alias", "postgres",
 		"--mount", "type=volume,src=qa-a-pgdata,dst=/var/lib/postgresql/data,volume-label=qa-runner=1,volume-label=qa-runner.deployment=a",
 		"postgres:16")

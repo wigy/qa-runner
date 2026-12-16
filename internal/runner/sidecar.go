@@ -155,6 +155,10 @@ func redact(err error, secret string) error {
 
 // startPostgres runs the sidecar and waits until it accepts connections. It
 // returns the generated password, also on error.
+// postgresCaps are the capabilities the postgres image entrypoint needs to
+// fix ownership of its data directory and drop to the postgres user.
+var postgresCaps = []string{"CHOWN", "FOWNER", "DAC_OVERRIDE", "SETUID", "SETGID"}
+
 func (r *Runner) startPostgres(ctx context.Context, id string, sc Sidecar) (string, error) {
 	image, ok := r.catalog().Image(sc.Kind, sc.Version)
 	if !ok {
@@ -171,6 +175,7 @@ func (r *Runner) startPostgres(ctx context.Context, id string, sc Sidecar) (stri
 		Network:      NetworkName(id),
 		DeploymentID: id,
 		Aliases:      []string{postgresAlias},
+		CapAdd:       postgresCaps,
 		Volumes:      []Volume{{Name: PostgresVolumeName(id), Path: postgresDataPath}},
 		Env:          map[string]string{"POSTGRES_DB": sc.Database, "POSTGRES_USER": sc.User, "POSTGRES_PASSWORD": pw},
 	})
@@ -192,7 +197,7 @@ func (r *Runner) waitPostgres(ctx context.Context, name, user string) error {
 	defer cancel()
 	var last error
 	for {
-		_, last = r.Engine.Exec(wctx, name, []string{"pg_isready", "-U", user})
+		_, last = r.Engine.Exec(wctx, name, []string{"pg_isready", "-h", "127.0.0.1", "-U", user})
 		if last == nil {
 			return nil
 		}
