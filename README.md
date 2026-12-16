@@ -125,6 +125,14 @@ Each deployment gets a subdomain of the wildcard domain, named
 
 `internal/runner` builds and runs deployments by shelling out to the `docker` binary, so Docker must be installed and usable by the user running qa-runner. Each deployment gets its own bridge network `qa-<ID>` and a container `qa-<ID>-svc` with no published ports; the routing proxy must be able to reach container IPs on those networks. Build logs are written to `<QA_RUNNER_LOG_DIR>/<ID>/build.log` (default: a directory under the system temp dir) and are not deleted on teardown.
 
+## Source fetching
+
+`internal/source` fetches a repository at an exact full commit hash (40 or 64 hex characters) into the workspace's `src` directory. Credentials are `none`, an HTTPS `token` (sent as a basic-auth header through git's environment config, never in argv, the remote URL or `.git/config`) or an `ssh_key` (including GitHub deploy keys; written to the workspace secrets directory only for the duration of the fetch). Git output and errors are redacted.
+
+- `QA_RUNNER_FETCH_TIMEOUT` sets the timeout for a whole fetch as a Go duration (default `5m`).
+- Requires `git` >= 2.31 on the host (and `openssh-client` for SSH repositories). There is no Dockerfile in this repository, so install them wherever the runner is deployed.
+- Every deployment does a fresh fetch; there is no repository cache.
+
 ### PostgreSQL sidecars
 
 A deployment may request a PostgreSQL sidecar (`qa-<ID>-postgres`, network alias `postgres`, data in volume `qa-<ID>-pgdata`), never published or routed. Until Server Configuration provides a catalog, the runner offers the pinned major tags `postgres:14`, `15`, `16` and `17`; other versions are rejected before anything is created. Start waits up to 60 s for `pg_isready`, then starts the service with `DATABASE_URL` and `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (the manifest cannot override them). The password is random per deployment. Teardown removes the sidecar and its volume before the network. A failed Start removes everything it created except the image.
