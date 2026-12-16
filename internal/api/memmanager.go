@@ -68,3 +68,31 @@ func (m *MemManager) Stop(_ context.Context, id string) (Deployment, error) {
 	m.deps[id] = d
 	return d, nil
 }
+
+// Restart launches the same repo and hash again if the original is expired,
+// stopped or failed.
+func (m *MemManager) Restart(ctx context.Context, id, credentials string, ttl time.Duration) (Deployment, error) {
+	old, err := m.Get(ctx, id)
+	if err != nil {
+		return Deployment{}, err
+	}
+	switch old.Status {
+	case StatusExpired, StatusStopped, StatusFailed:
+	default:
+		return Deployment{}, ErrConflict
+	}
+	return m.Launch(ctx, LaunchRequest{Repo: old.Repo, Credentials: credentials, Hash: old.Hash, TTL: ttl})
+}
+
+// SetStatus changes the status of a deployment (for tests and simulation).
+func (m *MemManager) SetStatus(id string, s Status) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.deps[id]
+	if !ok {
+		return ErrNotFound
+	}
+	d.Status = s
+	m.deps[id] = d
+	return nil
+}

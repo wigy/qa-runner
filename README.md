@@ -106,3 +106,26 @@ Each deployment gets a subdomain of the wildcard domain, named
 ## Docker requirement
 
 `internal/runner` builds and runs deployments by shelling out to the `docker` binary, so Docker must be installed and usable by the user running qa-runner. Each deployment gets its own bridge network `qa-<ID>` and a container `qa-<ID>-svc` with no published ports; the routing proxy must be able to reach container IPs on those networks. Build logs are written to `<QA_RUNNER_LOG_DIR>/<ID>/build.log` (default: a directory under the system temp dir) and are not deleted on teardown.
+
+## Control API
+
+All `/v1` routes require `Authorization: Bearer <token>`. Errors look like
+`{"error":{"code":"...","message":"..."}}`.
+
+```sh
+# Launch (returns 202 and Location: /v1/deployments/{id}); ttl is optional, max 72h
+curl -X POST localhost:8080/v1/deployments -H "Authorization: Bearer $TOKEN" \
+  -d '{"repo":"https://git.example.com/app.git","credentials":"...","hash":"abc1234","ttl":"48h"}'
+
+# Poll status
+curl localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
+
+# Shut down (idempotent)
+curl -X DELETE localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
+
+# Request again after expired/stopped: new id, credentials required, 409 if still active
+curl -X POST localhost:8080/v1/deployments/$ID/restart -H "Authorization: Bearer $TOKEN" \
+  -d '{"credentials":"...","ttl":"24h"}'
+```
+
+Every launch creates a new deployment. Credentials are never returned.
