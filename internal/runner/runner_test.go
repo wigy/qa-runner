@@ -22,6 +22,12 @@ type fakeEngine struct {
 	calls    []string
 	runOpts  []RunOpts
 	networks []string
+	// sidecar support
+	execErr  error
+	execs    int
+	runErr   map[string]error
+	volumes  []string
+	rmVolume []string
 }
 
 func (f *fakeEngine) rec(s string) { f.calls = append(f.calls, s) }
@@ -31,7 +37,10 @@ func (f *fakeEngine) Build(ctx context.Context, o BuildOpts, w io.Writer) error 
 	return f.buildErr
 }
 func (f *fakeEngine) Run(ctx context.Context, o RunOpts) (string, error) {
-	f.rec("run")
+	f.rec("run " + o.Name)
+	if err := f.runErr[o.Name]; err != nil {
+		return "", err
+	}
 	f.runOpts = append(f.runOpts, o)
 	return "cid-" + o.DeploymentID, nil
 }
@@ -55,6 +64,7 @@ func (f *fakeEngine) RemoveImage(ctx context.Context, tag string) error {
 	return f.rmErr
 }
 func (f *fakeEngine) CreateNetwork(ctx context.Context, name, id string) error {
+	f.rec("network")
 	f.networks = append(f.networks, name)
 	return nil
 }
@@ -151,7 +161,7 @@ func TestTeardownIdempotentAndContinues(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop failed") {
 		t.Fatalf("err = %v", err)
 	}
-	if got := strings.Join(f.calls, ","); got != "stop,rm,rmi,netrm" {
+	if got := strings.Join(f.calls, ","); got != "stop,rm,stop,rm,volrm qa-a-pgdata,rmi,netrm" {
 		t.Fatalf("calls = %s", got)
 	}
 	f.stopErr = ErrNotFound
@@ -265,7 +275,7 @@ func TestStartCleansUpWhenNoIP(t *testing.T) {
 	if _, err := r.Start(context.Background(), dep("a", 3000)); err == nil {
 		t.Fatal("want error")
 	}
-	if got := strings.Join(f.calls, ","); got != "run,rm,netrm" {
+	if got := strings.Join(f.calls, ","); got != "network,run qa-a-svc,stop,rm,stop,rm,volrm qa-a-pgdata,netrm" {
 		t.Fatalf("calls = %s", got)
 	}
 }
@@ -276,4 +286,15 @@ func TestLogsAskEngineForUnknownDeployment(t *testing.T) {
 	if !strings.Contains(string(b), "runtime") {
 		t.Fatalf("logs = %q", b)
 	}
+}
+
+func (f *fakeEngine) Exec(ctx context.Context, id string, cmd []string) ([]byte, error) {
+	f.rec("exec " + id + " " + strings.Join(cmd, " "))
+	f.execs++
+	return nil, f.execErr
+}
+func (f *fakeEngine) RemoveVolume(ctx context.Context, name string) error {
+	f.rec("volrm " + name)
+	f.rmVolume = append(f.rmVolume, name)
+	return f.rmErr
 }

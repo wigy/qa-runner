@@ -76,8 +76,10 @@ func TestStopRemoveNetworkArgs(t *testing.T) {
 		want []string
 	}{
 		{func(d *DockerCLI) error { return d.Stop(ctx, "c") }, []string{"stop", "c"}},
-		{func(d *DockerCLI) error { return d.RemoveContainer(ctx, "c") }, []string{"rm", "-f", "c"}},
+		{func(d *DockerCLI) error { return d.RemoveContainer(ctx, "c") }, []string{"rm", "-f", "-v", "c"}},
 		{func(d *DockerCLI) error { return d.RemoveImage(ctx, "t") }, []string{"rmi", "t"}},
+		{func(d *DockerCLI) error { return d.RemoveVolume(ctx, "v") }, []string{"volume", "rm", "v"}},
+		{func(d *DockerCLI) error { _, err := d.Exec(ctx, "c", []string{"pg_isready", "-U", "app"}); return err }, []string{"exec", "c", "pg_isready", "-U", "app"}},
 		{func(d *DockerCLI) error { return d.RemoveNetwork(ctx, "n") }, []string{"network", "rm", "n"}},
 		{func(d *DockerCLI) error { return d.CreateNetwork(ctx, "n", "a") }, []string{"network", "create", "--driver", "bridge", "--label", "qa-runner=1", "--label", "qa-runner.deployment=a", "n"}},
 	}
@@ -193,5 +195,28 @@ func TestDefaultExecKeepsStderrOutOfStdout(t *testing.T) {
 	id, err := d.Run(context.Background(), RunOpts{Name: "n", Image: "i", Network: "net", DeploymentID: "a"})
 	if err != nil || id != "abc123" {
 		t.Fatalf("id = %q, err = %v", id, err)
+	}
+}
+
+func TestRunSidecarArgs(t *testing.T) {
+	o := RunOpts{Name: "qa-a-postgres", Image: "postgres:16", Network: "qa-a", DeploymentID: "a",
+		Aliases: []string{"postgres"}, CapAdd: []string{"CHOWN", "SETUID"}, Volumes: []Volume{{Name: "qa-a-pgdata", Path: "/var/lib/postgresql/data"}}}
+	d, calls := fakeCLI("x", nil)
+	if _, err := d.Run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	wantArgs(t, calls, "run", "-d", "--name", "qa-a-postgres", "--network", "qa-a",
+		"--label", "qa-runner=1", "--label", "qa-runner.deployment=a",
+		"--cap-drop=ALL", "--security-opt", "no-new-privileges",
+		"--cap-add", "CHOWN", "--cap-add", "SETUID",
+		"--network-alias", "postgres",
+		"--mount", "type=volume,src=qa-a-pgdata,dst=/var/lib/postgresql/data,volume-label=qa-runner=1,volume-label=qa-runner.deployment=a",
+		"postgres:16")
+}
+
+func TestVolumeRmNotFound(t *testing.T) {
+	d, _ := fakeCLI("", &ExecError{Cmd: "docker volume rm v", Err: errors.New("exit 1"), Output: "Error: No such volume: v"})
+	if err := d.RemoveVolume(context.Background(), "v"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
 	}
 }
