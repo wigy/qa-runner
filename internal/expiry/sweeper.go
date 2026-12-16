@@ -20,6 +20,13 @@ type Sweeper struct {
 	Expirer Expirer
 	Now     func() time.Time
 	Log     *slog.Logger
+
+	// Orphan cleanup (see CleanOrphans). Inventory and Known may be nil only
+	// if CleanOrphans is never called.
+	Inventory ResourceInventory
+	Known     KnownDeployments
+	Grace     time.Duration // default DefaultGrace
+	DryRun    bool          // only log what would be removed
 }
 
 func (s *Sweeper) now() time.Time {
