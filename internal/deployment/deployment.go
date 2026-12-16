@@ -17,18 +17,19 @@ var (
 // Deployment is the record of one test deployment. Credentials are
 // deliberately not part of it.
 type Deployment struct {
-	ID         string
-	Repo       string
-	GitHash    string
-	State      State
-	Hostname   string
-	TTL        time.Duration
-	ExpiresAt  time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-	StartedAt  *time.Time
-	FinishedAt *time.Time
-	Error      string
+	ID         string        `json:"id"`
+	Repo       string        `json:"repo"`
+	GitHash    string        `json:"git_hash"`
+	State      State         `json:"state"`
+	Hostname   string        `json:"hostname,omitempty"`
+	Addr       string        `json:"addr,omitempty"` // service address, used to rebuild the route after a restart
+	TTL        time.Duration `json:"ttl"`
+	ExpiresAt  time.Time     `json:"expires_at"`
+	CreatedAt  time.Time     `json:"created_at"`
+	UpdatedAt  time.Time     `json:"updated_at"`
+	StartedAt  *time.Time    `json:"started_at,omitempty"`
+	FinishedAt *time.Time    `json:"finished_at,omitempty"`
+	Error      string        `json:"error,omitempty"`
 }
 
 // clone returns a deep copy.

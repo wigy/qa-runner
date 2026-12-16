@@ -12,13 +12,20 @@ import (
 )
 
 type env struct {
-	m   *Manager
-	f   *fakes
-	clk *fakeClock
-	dir string
+	m        *Manager
+	f        *fakes
+	clk      *fakeClock
+	dir      string
+	storeDir string
 }
 
 func newEnv(t *testing.T, mut func(*Config)) *env {
+	t.Helper()
+	return newEnvWith(t, mut, nil)
+}
+
+// newEnvWith builds an env whose store comes from mk (given a fresh data dir).
+func newEnvWith(t *testing.T, mut func(*Config), mk func(dir string) Store) *env {
 	t.Helper()
 	cfg := Config{MaxDeployments: 5, MaxQueue: 5, DefaultTTL: 24 * time.Hour, MaxTTL: 72 * time.Hour, WorkDir: t.TempDir()}
 	if mut != nil {
@@ -26,9 +33,14 @@ func newEnv(t *testing.T, mut func(*Config)) *env {
 	}
 	f := newFakes()
 	clk := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	m := NewManager(cfg, NewMemoryStore(), Deps{Fetcher: f, Manifests: f, Builder: f, Router: f, Initializer: f, Now: clk.Now})
+	var store Store = NewMemoryStore()
+	storeDir := t.TempDir()
+	if mk != nil {
+		store = mk(storeDir)
+	}
+	m := NewManager(cfg, store, Deps{Fetcher: f, Manifests: f, Builder: f, Router: f, Initializer: f, Inspector: f, Now: clk.Now})
 	t.Cleanup(func() { m.Shutdown(context.Background()) })
-	return &env{m, f, clk, cfg.WorkDir}
+	return &env{m, f, clk, cfg.WorkDir, storeDir}
 }
 
 func (e *env) launch(t *testing.T) *Deployment {

@@ -37,6 +37,7 @@ type Deps struct {
 	Builder     Builder
 	Router      Router
 	Initializer Initializer
+	Inspector   Inspector // optional; enables container and orphan reconciliation in Recover
 	Logger      *slog.Logger
 	Now         func() time.Time // defaults to time.Now
 }
@@ -448,6 +449,9 @@ func (m *Manager) pipeline(j *job) error {
 	}
 	if err := m.d.Router.Register(ctx, host, h); err != nil {
 		return stageErr("register", err, secret)
+	}
+	if err := m.mutate(id, func(d *Deployment) error { d.Addr = h.Addr; return nil }); err != nil {
+		return err
 	}
 	if man.InitCommand != "" {
 		if err := m.advance(id, InitializingData); err != nil {
