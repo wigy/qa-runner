@@ -55,6 +55,7 @@ type Deployment struct {
 	Port         int    // port the service listens on in the container
 	Env          map[string]string
 	Command      []string // optional command override
+	Sidecars     []Sidecar
 }
 
 // ServiceInfo is the internal address of a started service, for routing.
@@ -93,6 +94,12 @@ type Runner struct {
 	Engine Engine
 	LogDir string // build logs go to <LogDir>/<ID>/build.log
 	Limits Limits
+	// Catalog maps sidecar kinds and versions to images. Nil means StaticCatalog.
+	Catalog SidecarCatalog
+
+	// Sidecar readiness polling; zero values mean the defaults.
+	readyTimeout  time.Duration
+	readyInterval time.Duration
 
 	// dial is the TCP probe used when the image has no HEALTHCHECK.
 	dial func(ctx context.Context, addr string) error
@@ -209,6 +216,9 @@ func (r *Runner) Start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 	if d.Port <= 0 || d.Port > 65535 {
 		return ServiceInfo{}, fmt.Errorf("invalid port %d", d.Port)
 	}
+	if err := r.checkSidecars(d); err != nil {
+		return ServiceInfo{}, err
+	}
 	r.update(d.ID, func(s *deployState) { s.dep = d; s.startErr = nil })
 	info, err := r.start(ctx, d)
 	if err != nil {
@@ -220,41 +230,44 @@ func (r *Runner) Start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 	network := NetworkName(d.ID)
 	if err := r.Engine.CreateNetwork(ctx, network, d.ID); err != nil {
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, fmt.Errorf("create network: %w", err)
+	}
+	env := d.Env
+	var secret string
+	if len(d.Sidecars) > 0 {
+		sc := d.Sidecars[0].withDefaults()
+		var err error
+		if secret, err = r.startPostgres(ctx, d.ID, sc); err != nil {
+			r.cleanupFailed(d.ID)
+			return ServiceInfo{}, redact(err, secret)
+		}
+		env = postgresEnv(d.Env, sc, secret)
 	}
 	id, err := r.Engine.Run(ctx, RunOpts{
 		Name:         ContainerName(d.ID),
 		Image:        ImageTag(d.ID),
 		Network:      network,
 		DeploymentID: d.ID,
-		Env:          d.Env,
+		Env:          env,
 		Command:      d.Command,
 		Memory:       r.Limits.Memory,
 		CPUs:         r.Limits.CPUs,
 	})
 	if err != nil {
-		// Best-effort cleanup so a retried Start does not hit leftovers.
-		_ = r.Engine.RemoveContainer(ctx, ContainerName(d.ID))
-		_ = r.Engine.RemoveNetwork(ctx, network)
-		return ServiceInfo{}, fmt.Errorf("run container: %w", err)
+		r.cleanupFailed(d.ID)
+		return ServiceInfo{}, redact(fmt.Errorf("run container: %w", err), secret)
 	}
 	st, err := r.Engine.Inspect(ctx, id)
 	if err != nil {
-		r.cleanupStart(ctx, d.ID)
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, fmt.Errorf("inspect container: %w", err)
 	}
 	if st.IP == "" {
-		r.cleanupStart(ctx, d.ID)
+		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, errors.New("container has no IP on its network")
 	}
 	return ServiceInfo{ContainerID: id, Host: st.IP, Port: d.Port}, nil
-}
-
-// cleanupStart removes the container and network after a failed Start so a
-// retry does not hit leftovers.
-func (r *Runner) cleanupStart(ctx context.Context, id string) {
-	_ = r.Engine.RemoveContainer(ctx, ContainerName(id))
-	_ = r.Engine.RemoveNetwork(ctx, NetworkName(id))
 }
 
 // Status reports the deployment's health.
@@ -348,13 +361,32 @@ func (r *Runner) Logs(id string) io.Reader {
 	return &buf
 }
 
-// Teardown stops and removes the container, image and network. It is
-// idempotent, missing resources are not errors, and it keeps going after a
-// failing step. Log files are kept.
+// Teardown stops and removes the container, sidecars, volumes, image and
+// network. It is idempotent, missing resources are not errors, and it keeps
+// going after a failing step. Log files are kept.
 func (r *Runner) Teardown(ctx context.Context, id string) error {
 	if !idRe.MatchString(id) {
 		return fmt.Errorf("invalid deployment id %q", id)
 	}
+	err := r.removeResources(ctx, id, ImageTag(id))
+	r.mu.Lock()
+	delete(r.state, id)
+	r.mu.Unlock()
+	return err
+}
+
+// cleanupFailed removes the partial resources of a failed Start. It does not
+// inherit the caller's cancellation, which may be why Start failed.
+func (r *Runner) cleanupFailed(id string) {
+	cctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_ = r.removeResources(cctx, id)
+}
+
+// removeResources removes the deployment's containers, sidecar, volume and
+// network, and the given images. A failed Start uses it without an image so
+// that a retry does not need a rebuild.
+func (r *Runner) removeResources(ctx context.Context, id string, images ...string) error {
 	var errs []error
 	step := func(name string, err error) {
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -364,10 +396,13 @@ func (r *Runner) Teardown(ctx context.Context, id string) error {
 	c := ContainerName(id)
 	step("stop container", r.Engine.Stop(ctx, c))
 	step("remove container", r.Engine.RemoveContainer(ctx, c))
-	step("remove image", r.Engine.RemoveImage(ctx, ImageTag(id)))
+	pg := PostgresContainerName(id)
+	step("stop sidecar", r.Engine.Stop(ctx, pg))
+	step("remove sidecar", r.Engine.RemoveContainer(ctx, pg))
+	step("remove sidecar volume", r.Engine.RemoveVolume(ctx, PostgresVolumeName(id)))
+	for _, img := range images {
+		step("remove image", r.Engine.RemoveImage(ctx, img))
+	}
 	step("remove network", r.Engine.RemoveNetwork(ctx, NetworkName(id)))
-	r.mu.Lock()
-	delete(r.state, id)
-	r.mu.Unlock()
 	return errors.Join(errs...)
 }

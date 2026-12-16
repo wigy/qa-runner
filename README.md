@@ -45,6 +45,17 @@ sidecars:                        # replaces the default catalog if present
 
 Env overrides: `QA_RUNNER_LISTEN` overrides `listen`, `QA_RUNNER_WORKDIR` overrides `workdir`.
 
+## Wildcard proxy
+
+Deployments are reached by subdomain only. When `QA_RUNNER_DOMAIN` (e.g. `qa.example.com`) is set, a second HTTP listener routes requests by `Host` header to the registered deployment (`internal/routing`):
+
+- `QA_RUNNER_DOMAIN`: wildcard base domain. If empty, the proxy is not started (a log line says so).
+- `QA_RUNNER_PROXY_LISTEN`: proxy listen address, default `:80`.
+
+Responses: unknown host `404` ("no such deployment"), deployment without upstream yet `503` with `Retry-After: 5`, unreachable upstream `502`. The original `Host` is preserved and `X-Forwarded-*` headers are set. WebSockets work; there is no response timeout.
+
+DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header. The Control API listens separately and is never reachable via a wildcard subdomain.
+
 Tokens must be at least 16 characters (trailing whitespace is trimmed). Prefer `token_file` and keep the config and token files readable only by the runner user (mode 0600). Tokens are never logged or printed.
 
 ## Seed command
@@ -89,6 +100,8 @@ service:                   # exactly one service for now
 
 Environment injected by the runner: `QA_PUBLIC_URL`, `QA_DEPLOYMENT_ID`, `QA_GIT_HASH` and `QA_PROJECT` (service and seed command), and for each sidecar `<name>` the variables `QA_SIDECAR_<NAME>_URL`, `_HOST`, `_PORT`, `_USER`, `_PASSWORD` and `_DATABASE` (`<NAME>` is the uppercased name). Without `ready`, the service is ready when its TCP port accepts connections. A future version 2 may add `services:`; version 1 manifests stay valid.
 
+The Deployment Manager calls `manifest.Load`, then `Spec.ValidateAgainst(catalog)`, and reports any error to Shipwerk. The `Catalog` interface (`Versions(type) ([]string, bool)`) is satisfied by the Server Configuration module; `MapCatalog` is a simple implementation. Types are lowercase and case-sensitive (`postgres`), and versions match exactly against the concrete versions the catalog lists (e.g. `"15"`, `"16"`; `"16"` does not match `"16.3"`). Failures wrap `ErrUnavailableSidecar` and are also a `*ValidationError` (`errors.Is(err, manifest.ErrInvalid)`). SQLite is not a sidecar; use `dependencies.embedded: [sqlite]`.
+
 ## Routing
 
 Each deployment gets a subdomain of the wildcard domain, named
@@ -106,6 +119,10 @@ Each deployment gets a subdomain of the wildcard domain, named
 ## Docker requirement
 
 `internal/runner` builds and runs deployments by shelling out to the `docker` binary, so Docker must be installed and usable by the user running qa-runner. Each deployment gets its own bridge network `qa-<ID>` and a container `qa-<ID>-svc` with no published ports; the routing proxy must be able to reach container IPs on those networks. Build logs are written to `<QA_RUNNER_LOG_DIR>/<ID>/build.log` (default: a directory under the system temp dir) and are not deleted on teardown.
+
+### PostgreSQL sidecars
+
+A deployment may request a PostgreSQL sidecar (`qa-<ID>-postgres`, network alias `postgres`, data in volume `qa-<ID>-pgdata`), never published or routed. Until Server Configuration provides a catalog, the runner offers the pinned major tags `postgres:14`, `15`, `16` and `17`; other versions are rejected before anything is created. Start waits up to 60 s for `pg_isready`, then starts the service with `DATABASE_URL` and `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (the manifest cannot override them). The password is random per deployment. Teardown removes the sidecar and its volume before the network. A failed Start removes everything it created except the image.
 
 ## Control API
 
