@@ -56,6 +56,17 @@ type Deployment struct {
 	Env          map[string]string
 	Command      []string // optional command override
 	Sidecars     []Sidecar
+	// Processes are extra commands run inside the service container next to
+	// the main process (Command, or the image's own command). They need a POSIX
+	// sh in the image.
+	Processes []Process
+}
+
+// Process is an extra process of the service container. Command runs with
+// "sh -c" and its output is prefixed with "[Name] " in the container log.
+type Process struct {
+	Name    string
+	Command string
 }
 
 // ServiceInfo is the internal address of a started service, for routing.
@@ -103,6 +114,9 @@ type Runner struct {
 
 	// dial is the TCP probe used when the image has no HEALTHCHECK.
 	dial func(ctx context.Context, addr string) error
+
+	// supervisorBin overrides the embedded supervisor binary (tests).
+	supervisorBin []byte
 
 	mu    sync.Mutex
 	state map[string]*deployState
@@ -244,7 +258,7 @@ func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 		}
 		env = postgresEnv(d.Env, sc, secret)
 	}
-	id, err := r.Engine.Run(ctx, RunOpts{
+	opts := RunOpts{
 		Name:         ContainerName(d.ID),
 		Image:        ImageTag(d.ID),
 		Network:      network,
@@ -253,7 +267,14 @@ func (r *Runner) start(ctx context.Context, d Deployment) (ServiceInfo, error) {
 		Command:      d.Command,
 		Memory:       r.Limits.Memory,
 		CPUs:         r.Limits.CPUs,
-	})
+	}
+	var id string
+	var err error
+	if len(d.Processes) == 0 {
+		id, err = r.Engine.Run(ctx, opts)
+	} else {
+		id, err = r.runSupervised(ctx, d, opts)
+	}
 	if err != nil {
 		r.cleanupFailed(d.ID)
 		return ServiceInfo{}, redact(fmt.Errorf("run container: %w", err), secret)
