@@ -89,6 +89,8 @@ service:                   # exactly one service for now
 
 Environment injected by the runner: `QA_PUBLIC_URL`, `QA_DEPLOYMENT_ID`, `QA_GIT_HASH` and `QA_PROJECT` (service and seed command), and for each sidecar `<name>` the variables `QA_SIDECAR_<NAME>_URL`, `_HOST`, `_PORT`, `_USER`, `_PASSWORD` and `_DATABASE` (`<NAME>` is the uppercased name). Without `ready`, the service is ready when its TCP port accepts connections. A future version 2 may add `services:`; version 1 manifests stay valid.
 
+The Deployment Manager calls `manifest.Load`, then `Spec.ValidateAgainst(catalog)`, and reports any error to Shipwerk. The `Catalog` interface (`Versions(type) ([]string, bool)`) is satisfied by the Server Configuration module; `MapCatalog` is a simple implementation. Types are lowercase and case-sensitive (`postgres`), and versions match exactly against the concrete versions the catalog lists (e.g. `"15"`, `"16"`; `"16"` does not match `"16.3"`). Failures wrap `ErrUnavailableSidecar` and are also a `*ValidationError` (`errors.Is(err, manifest.ErrInvalid)`). SQLite is not a sidecar; use `dependencies.embedded: [sqlite]`.
+
 ## Routing
 
 Each deployment gets a subdomain of the wildcard domain, named
