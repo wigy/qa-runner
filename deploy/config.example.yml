@@ -1,0 +1,10 @@
+listen: "127.0.0.1:8080"
+proxy_listen: "127.0.0.1:8081"
+url_scheme: https
+domain: qa.example.com
+limits:
+  max_deployments: 2
+  memory_mb_per_deployment: 1024
+credentials:
+  - name: shipwerk
+    token_file: /etc/qa-runner/token # e.g. openssl rand -hex 32

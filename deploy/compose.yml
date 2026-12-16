@@ -1,0 +1,26 @@
+# QA Runner with HTTPS in front. See "Running it" in README.md.
+#   cp config.example.yml /etc/qa-runner/config.yml, and edit it
+#   QA_DOMAIN=qa.example.com docker compose up -d --build
+name: qa-runner-service
+services:
+  qa-runner:
+    build: ..
+    image: qa-runner-service
+    network_mode: host # reaches deployments on their own networks
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/qa-runner:/etc/qa-runner:ro
+      - data:/var/lib/qa-runner
+  caddy:
+    image: caddy:2
+    network_mode: host # reaches QA Runner, which listens on this host only
+    restart: unless-stopped
+    environment:
+      QA_DOMAIN: ${QA_DOMAIN:?set the domain from config.yml}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+volumes:
+  data:
+  certificates:
