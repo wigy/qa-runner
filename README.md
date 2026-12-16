@@ -16,20 +16,45 @@ The runner embeds a static `qa-supervisor` binary (`go:embed`), so build it firs
 Test:
 
     make test         # or `go test ./...`
+    make test-docker  # also launches real deployments with the local Docker
 
-CI runs `make supervisor`, `go vet ./...` and `go test -race ./...`. Without the embedded binary everything compiles and tests pass, but deployments with extra processes fail to start.
+CI runs `make supervisor`, `go vet ./...`, `go test -race ./...` with the Docker tests on, and `docker build`. Without the embedded binary everything compiles and the tests without Docker pass, but deployments with extra processes fail to start.
+
+`internal/service` connects the parts: it implements the Deployment Manager's ports (fetcher, manifests, builder, router, initializer) and the Control API's manager with the packages that do the work. `TestDeployments` there drives the whole service through the API and the proxy.
 
 The service listens on `listen` from the config (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
 
 Per-deployment workspaces (checked-out source in `<id>/src`, temporary credentials in `<id>/secrets`) live under `workdir` from the config (default `/var/lib/qa-runner/workspaces`, created with mode 0700). Deployment IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+
+## Running it
+
+Docker must be installed on the server. QA Runner runs in a container of its own that controls the host's Docker:
+
+```sh
+docker build -t qa-runner .
+docker run -d --name qa-runner --restart unless-stopped --network host \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /etc/qa-runner:/etc/qa-runner:ro \
+  -v qa-runner-data:/var/lib/qa-runner \
+  qa-runner
+```
+
+- `/etc/qa-runner/config.yml` is the configuration below.
+- `--network host` is needed: the proxy reaches deployments by their addresses on their own Docker networks.
+- `/var/lib/qa-runner` keeps the deployment records, so running deployments stay reachable when QA Runner restarts. Deployments aren't started again after the server itself restarts; they are reported as `failed`.
+- **Access to the Docker socket is as good as root on the server**, and QA Runner builds and runs the code it is asked to. Use a server for nothing else, and give API tokens only to Shipwerk.
+- API requests carry repository credentials. Put a proxy with HTTPS in front of the Control API, and don't expose `listen` itself.
 
 ## Configuration
 
 The runner reads a YAML file whose path is in `QA_RUNNER_CONFIG` (`internal/config`). Parsing is strict (unknown keys are errors) and all problems are reported together with their field names. If the variable is unset, defaults plus env overrides are used, but `domain` and `credentials` are required, so startup fails without them.
 
 ```yaml
-listen: ":8080"                  # default ":8080"
-workdir: /var/lib/qa-runner/workspaces   # default shown
+listen: ":8080"                  # Control API; default ":8080"
+proxy_listen: ":80"              # wildcard proxy; default ":80"
+url_scheme: http                 # of deployments' public URLs: http (default) or https
+workdir: /var/lib/qa-runner/workspaces   # default shown; everything else in it is removed
+state_dir: /var/lib/qa-runner/state      # deployment records; default "state" next to workdir
 domain: qa.example.com           # required: wildcard base domain (lowercase DNS name, no scheme, `*.` or port)
 limits:
   max_deployments: 10            # concurrent, >= 1 (default 10)
@@ -48,18 +73,15 @@ sidecars:                        # replaces the default catalog if present
     default_version: "16"        # default: last listed version
 ```
 
-Env overrides: `QA_RUNNER_LISTEN` overrides `listen`, `QA_RUNNER_WORKDIR` overrides `workdir`.
+Env overrides: `QA_RUNNER_LISTEN` overrides `listen`, `QA_RUNNER_PROXY_LISTEN` overrides `proxy_listen`, `QA_RUNNER_WORKDIR` overrides `workdir`.
 
 ## Wildcard proxy
 
-Deployments are reached by subdomain only. When `QA_RUNNER_DOMAIN` (e.g. `qa.example.com`) is set, a second HTTP listener routes requests by `Host` header to the registered deployment (`internal/routing`):
-
-- `QA_RUNNER_DOMAIN`: wildcard base domain. If empty, the proxy is not started (a log line says so).
-- `QA_RUNNER_PROXY_LISTEN`: proxy listen address, default `:80`.
+Deployments are reached by subdomains of `domain` only. A second HTTP listener (`proxy_listen`) routes requests by `Host` header to the registered deployment (`internal/routing`).
 
 Responses: unknown host `404` ("no such deployment"), deployment without upstream yet `503` with `Retry-After: 5`, unreachable upstream `502`. The original `Host` is preserved and `X-Forwarded-*` headers are set. WebSockets work; there is no response timeout.
 
-DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header. The Control API listens separately and is never reachable via a wildcard subdomain.
+DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header; set `url_scheme: https` then, so that deployments' URLs say so. The Control API listens separately and is never reachable via a wildcard subdomain.
 
 Tokens must be at least 16 characters (trailing whitespace is trimmed). Prefer `token_file` and keep the config and token files readable only by the runner user (mode 0600). Tokens are never logged or printed.
 
@@ -135,7 +157,7 @@ Each deployment gets a subdomain of the wildcard domain, named
 
 ### PostgreSQL sidecars
 
-A deployment may request a PostgreSQL sidecar (`qa-<ID>-postgres`, network alias `postgres`, data in volume `qa-<ID>-pgdata`), never published or routed. Until Server Configuration provides a catalog, the runner offers the pinned major tags `postgres:14`, `15`, `16` and `17`; other versions are rejected before anything is created. Start waits up to 60 s for `pg_isready`, then starts the service with `DATABASE_URL` and `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (the manifest cannot override them). The password is random per deployment. Teardown removes the sidecar and its volume before the network. A failed Start removes everything it created except the image.
+A deployment may request a PostgreSQL sidecar (`qa-<ID>-postgres`, network alias `postgres`, data in volume `qa-<ID>-pgdata`), never published or routed. The offered versions come from `sidecars` in the configuration; other versions are rejected before anything is created. Start waits up to 60 s for `pg_isready`, then starts the service with `DATABASE_URL` and `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, and the same as `QA_SIDECAR_<NAME>_*` (the manifest cannot override them). The password is random per deployment. Teardown removes the sidecar and its volume before the network. A failed Start removes everything it created except the image.
 
 ## Control API
 
@@ -145,7 +167,7 @@ All `/v1` routes require `Authorization: Bearer <token>`. Errors look like
 ```sh
 # Launch (returns 202 and Location: /v1/deployments/{id}); ttl is optional, max 72h
 curl -X POST localhost:8080/v1/deployments -H "Authorization: Bearer $TOKEN" \
-  -d '{"repo":"https://git.example.com/app.git","credentials":"...","hash":"abc1234","ttl":"48h"}'
+  -d '{"repo":"https://git.example.com/app.git","credentials":"...","hash":"88ca9684b728e0b0c3d5a1f20e4c6b7a8d9e0f12","ttl":"48h"}'
 
 # Poll status
 curl localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
@@ -158,7 +180,9 @@ curl -X POST localhost:8080/v1/deployments/$ID/restart -H "Authorization: Bearer
   -d '{"credentials":"...","ttl":"24h"}'
 ```
 
-Every launch creates a new deployment. Credentials are never returned.
+Every launch creates a new deployment. `repo` must be an `https://` URL and `hash` a full commit hash. `credentials` is an access token for the repository, empty for a public one. Credentials are never returned or stored.
+
+`status` goes `queued`, `building`, `starting`, `initializing_data` (only with a seed command), `running`, and ends as `stopped`, `expired` or `failed` with a `failure_reason`; `stopping` is shown while a slow teardown goes on. `url` is where the deployment is reached. A running deployment whose service ends turns `failed` when it is next polled. When `max_deployments` run and as many wait, a launch gets `503` with the code `busy`.
 
 ### Extra processes
 

@@ -1,16 +1,10 @@
 // Package api implements the qa-runner Control API.
 package api
 
-import (
-	"net/http"
+import "net/http"
 
-	"github.com/wigy/qa-runner/internal/runner"
-)
-
-// Deps holds the dependencies of the API handlers. Later specs extend it.
+// Deps holds the dependencies of the API handlers.
 type Deps struct {
-	// Runner builds and runs deployments; may be nil.
-	Runner *runner.Runner
 	// Settings provides tokens and TTL limits; may be nil until routes are mounted.
 	Settings Settings
 	// Manager handles deployments; may be nil until routes are mounted.

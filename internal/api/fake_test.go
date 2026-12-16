@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// MemManager is an in-memory Manager that only records deployments (status
-// queued); it builds nothing. Stand-in until the Deployment Manager exists.
+// MemManager is an in-memory Manager for the API tests. It only records
+// deployments (status queued) and builds nothing.
 type MemManager struct {
 	settings Settings
 	now      func() time.Time

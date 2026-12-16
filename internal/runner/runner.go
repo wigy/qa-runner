@@ -52,7 +52,8 @@ type Deployment struct {
 	SourceDir    string // checked-out source
 	Dockerfile   string // path inside SourceDir, default "Dockerfile"
 	BuildContext string // path inside SourceDir, default "."
-	Port         int    // port the service listens on in the container
+	BuildArgs    map[string]string
+	Port         int // port the service listens on in the container
 	Env          map[string]string
 	Command      []string // optional command override
 	Sidecars     []Sidecar
@@ -213,7 +214,7 @@ func (r *Runner) build(ctx context.Context, d Deployment, dfPath, ctxDir string)
 		return err
 	}
 	defer f.Close()
-	err = r.Engine.Build(ctx, BuildOpts{Tag: ImageTag(d.ID), Dockerfile: dfPath, ContextDir: ctxDir, DeploymentID: d.ID}, f)
+	err = r.Engine.Build(ctx, BuildOpts{Tag: ImageTag(d.ID), Dockerfile: dfPath, ContextDir: ctxDir, DeploymentID: d.ID, Args: d.BuildArgs}, f)
 	if err != nil {
 		fmt.Fprintf(f, "\nbuild failed: %v\n", err)
 		return fmt.Errorf("build %s: %w", d.ID, err)

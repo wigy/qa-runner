@@ -169,6 +169,25 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	return m.teardown(ctx, id, Stopped)
 }
 
+// Expire tears a deployment down and marks it expired. Terminal deployments
+// return success.
+func (m *Manager) Expire(ctx context.Context, id string) error {
+	return m.teardown(ctx, id, Expired)
+}
+
+// Fail tears a deployment down that stopped working and marks it failed.
+func (m *Manager) Fail(ctx context.Context, id, reason string) error {
+	if err := m.teardown(ctx, id, Failed); err != nil {
+		return err
+	}
+	return m.mutate(id, func(d *Deployment) error {
+		if d.State == Failed && d.Error == "" {
+			d.Error = reason
+		}
+		return nil
+	})
+}
+
 // ExpireDue tears down active deployments whose expiry is at or before now
 // and returns how many were expired.
 func (m *Manager) ExpireDue(ctx context.Context, now time.Time) (int, error) {

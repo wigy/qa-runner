@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,8 +20,11 @@ var ErrTTLTooLong = errors.New("requested ttl is not allowed")
 
 // Config is the runner configuration. Treat it as read-only after Load.
 type Config struct {
-	Listen      string
+	Listen      string // Control API
+	ProxyListen string // wildcard proxy
+	URLScheme   string // of deployments' public URLs: http or https
 	Workdir     string
+	StateDir    string // the deployment records; default "state" next to Workdir
 	Domain      string
 	Limits      Limits
 	Expiry      Expiry
@@ -66,9 +70,11 @@ type SidecarType struct {
 // domain and credentials are required).
 func Default() Config {
 	return Config{
-		Listen:  ":8080",
-		Workdir: "/var/lib/qa-runner/workspaces",
-		Limits:  Limits{MaxDeployments: 10},
+		Listen:      ":8080",
+		ProxyListen: ":80",
+		URLScheme:   "http",
+		Workdir:     "/var/lib/qa-runner/workspaces",
+		Limits:      Limits{MaxDeployments: 10},
 		Expiry: Expiry{
 			DefaultTTL:      24 * time.Hour,
 			MaxTTL:          72 * time.Hour,
@@ -81,10 +87,13 @@ func Default() Config {
 }
 
 type rawConfig struct {
-	Listen  *string `yaml:"listen"`
-	Workdir *string `yaml:"workdir"`
-	Domain  *string `yaml:"domain"`
-	Limits  *struct {
+	Listen      *string `yaml:"listen"`
+	ProxyListen *string `yaml:"proxy_listen"`
+	URLScheme   *string `yaml:"url_scheme"`
+	Workdir     *string `yaml:"workdir"`
+	StateDir    *string `yaml:"state_dir"`
+	Domain      *string `yaml:"domain"`
+	Limits      *struct {
 		MaxDeployments        *int     `yaml:"max_deployments"`
 		MemoryMBPerDeployment *int     `yaml:"memory_mb_per_deployment"`
 		CPUsPerDeployment     *float64 `yaml:"cpus_per_deployment"`
@@ -106,7 +115,8 @@ type rawConfig struct {
 }
 
 // Load reads the YAML file at path (if non-empty), overlays it on the
-// defaults, applies the QA_RUNNER_LISTEN and QA_RUNNER_WORKDIR overrides,
+// defaults, applies the QA_RUNNER_LISTEN, QA_RUNNER_PROXY_LISTEN and
+// QA_RUNNER_WORKDIR overrides,
 // resolves token files and validates. Errors for invalid content are
 // *ValidationError.
 func Load(path string, getenv func(string) string) (*Config, error) {
@@ -131,9 +141,15 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 		if v := getenv("QA_RUNNER_LISTEN"); v != "" {
 			cfg.Listen = v
 		}
+		if v := getenv("QA_RUNNER_PROXY_LISTEN"); v != "" {
+			cfg.ProxyListen = v
+		}
 		if v := getenv("QA_RUNNER_WORKDIR"); v != "" {
 			cfg.Workdir = v
 		}
+	}
+	if cfg.StateDir == "" && cfg.Workdir != "" {
+		cfg.StateDir = filepath.Join(filepath.Dir(filepath.Clean(cfg.Workdir)), "state")
 	}
 
 	ps = append(ps, cfg.problems()...)
@@ -151,8 +167,17 @@ func overlay(cfg *Config, raw *rawConfig) []Problem {
 	if raw.Listen != nil {
 		cfg.Listen = *raw.Listen
 	}
+	if raw.ProxyListen != nil {
+		cfg.ProxyListen = *raw.ProxyListen
+	}
+	if raw.URLScheme != nil {
+		cfg.URLScheme = *raw.URLScheme
+	}
 	if raw.Workdir != nil {
 		cfg.Workdir = *raw.Workdir
+	}
+	if raw.StateDir != nil {
+		cfg.StateDir = *raw.StateDir
 	}
 	if raw.Domain != nil {
 		cfg.Domain = *raw.Domain

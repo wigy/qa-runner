@@ -16,6 +16,7 @@ const (
 	CodeTTLTooLarge  = "ttl_too_large"
 	CodeNotFound     = "not_found"
 	CodeConflict     = "conflict"
+	CodeBusy         = "busy"
 	CodeInternal     = "internal"
 )
 

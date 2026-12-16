@@ -11,7 +11,7 @@ import (
 
 var testNow = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 
-const goodHash = "abcdef1234567"
+const goodHash = "abcdef1234567890abcdef1234567890abcdef12"
 
 func newTestAPI() (http.Handler, *MemManager) {
 	s := stdSettings()
@@ -89,14 +89,15 @@ func TestCreateValidation(t *testing.T) {
 	h, _ := newTestAPI()
 	tests := map[string]string{
 		"bad json":     `{`,
-		"unknown":      `{"repo":"https://x.com/a","hash":"abcdef1","bogus":1}`,
-		"missing repo": `{"hash":"abcdef1"}`,
+		"unknown":      `{"repo":"https://x.com/a","hash":"` + goodHash + `","bogus":1}`,
+		"missing repo": `{"hash":"` + goodHash + `"}`,
 		"missing hash": `{"repo":"https://x.com/a"}`,
 		"bad hash":     `{"repo":"https://x.com/a","hash":"XYZ"}`,
-		"short hash":   `{"repo":"https://x.com/a","hash":"abc12"}`,
-		"non-http":     `{"repo":"git@github.com:a/b.git","hash":"abcdef1"}`,
-		"ftp":          `{"repo":"ftp://x.com/a","hash":"abcdef1"}`,
-		"oversize":     `{"repo":"https://x.com/a","hash":"abcdef1","credentials":"` + strings.Repeat("a", 70000) + `"}`,
+		"short hash":   `{"repo":"https://x.com/a","hash":"abcdef1"}`,
+		"plain http":   `{"repo":"http://x.com/a","hash":"` + goodHash + `"}`,
+		"non-http":     `{"repo":"git@github.com:a/b.git","hash":"` + goodHash + `"}`,
+		"ftp":          `{"repo":"ftp://x.com/a","hash":"` + goodHash + `"}`,
+		"oversize":     `{"repo":"https://x.com/a","hash":"` + goodHash + `","credentials":"` + strings.Repeat("a", 70000) + `"}`,
 		"trailing":     createBody("") + `{}`,
 	}
 	for name, body := range tests {
