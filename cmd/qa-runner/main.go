@@ -40,9 +40,19 @@ func main() {
 	_ = wsm // used by the Deployment Manager once wired in
 	log.Printf("workspace root: %s", workdir)
 
+	settings, err := api.LoadEnvSettings(os.Getenv)
+	if err != nil {
+		log.Fatalf("api settings: %v", err)
+	}
+	manager := api.NewMemManager(settings, nil)
+
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      api.NewServer(api.Deps{Runner: runner.New(runner.NewDockerCLI(), os.Getenv("QA_RUNNER_LOG_DIR"))}),
+		Addr: addr,
+		Handler: api.NewServer(api.Deps{
+			Runner:   runner.New(runner.NewDockerCLI(), os.Getenv("QA_RUNNER_LOG_DIR")),
+			Settings: settings,
+			Manager:  manager,
+		}),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	}
