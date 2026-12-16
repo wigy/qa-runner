@@ -59,3 +59,10 @@ type Router interface {
 type Initializer interface {
 	Init(ctx context.Context, id string, m *Manifest, h Handle) error
 }
+
+// Inspector reports which deployments have containers or routes. It is
+// implemented by the Build & Container Runner and the Router and is optional.
+type Inspector interface {
+	// ListDeploymentIDs returns the ids of deployments that have containers or routes.
+	ListDeploymentIDs(ctx context.Context) ([]string, error)
+}

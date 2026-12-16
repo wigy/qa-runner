@@ -15,6 +15,23 @@ type fakes struct {
 	errs  map[string]error
 	hooks map[string]func(ctx context.Context) error
 	man   *Manifest
+	regs  []string // host=addr of Register calls
+	ids   []string // reported by ListDeploymentIDs
+}
+
+func (f *fakes) ListDeploymentIDs(ctx context.Context) ([]string, error) {
+	if err := f.record(ctx, "list"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ids...), nil
+}
+
+func (f *fakes) setIDs(ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids = ids
 }
 
 func newFakes() *fakes {
@@ -85,7 +102,10 @@ func (f *fakes) Build(ctx context.Context, _, _ string, _ *Manifest) (Image, err
 func (f *fakes) Start(ctx context.Context, _ string, _ Image, _ *Manifest, _ string) (Handle, error) {
 	return Handle{Addr: "x:1"}, f.record(ctx, "start")
 }
-func (f *fakes) Register(ctx context.Context, _ string, _ Handle) error {
+func (f *fakes) Register(ctx context.Context, host string, h Handle) error {
+	f.mu.Lock()
+	f.regs = append(f.regs, host+"="+h.Addr)
+	f.mu.Unlock()
 	return f.record(ctx, "register")
 }
 func (f *fakes) Init(ctx context.Context, _ string, _ *Manifest, _ Handle) error {
