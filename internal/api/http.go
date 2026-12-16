@@ -15,6 +15,7 @@ const (
 	CodeInvalidReq   = "invalid_request"
 	CodeTTLTooLarge  = "ttl_too_large"
 	CodeNotFound     = "not_found"
+	CodeConflict     = "conflict"
 	CodeInternal     = "internal"
 )
 

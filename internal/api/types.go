@@ -9,6 +9,10 @@ import (
 // ErrNotFound is returned by a Manager when a deployment does not exist.
 var ErrNotFound = errors.New("deployment not found")
 
+// ErrConflict is returned by Manager.Restart when the original deployment is
+// still active (queued, building, starting, initializing data or running).
+var ErrConflict = errors.New("deployment is still active")
+
 // Settings is the server configuration consumed by the API.
 type Settings interface {
 	// APITokens returns the accepted Shipwerk bearer tokens.
@@ -56,4 +60,8 @@ type Manager interface {
 	Launch(ctx context.Context, r LaunchRequest) (Deployment, error)
 	Get(ctx context.Context, id string) (Deployment, error)  // ErrNotFound
 	Stop(ctx context.Context, id string) (Deployment, error) // ErrNotFound
+	// Restart launches the same repo and hash as deployment id again as a new
+	// deployment. ttl <= 0 means the default. ErrNotFound if id is unknown,
+	// ErrConflict if the deployment is still active.
+	Restart(ctx context.Context, id, credentials string, ttl time.Duration) (Deployment, error)
 }

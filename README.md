@@ -129,6 +129,29 @@ Each deployment gets a subdomain of the wildcard domain, named
 
 A deployment may request a PostgreSQL sidecar (`qa-<ID>-postgres`, network alias `postgres`, data in volume `qa-<ID>-pgdata`), never published or routed. Until Server Configuration provides a catalog, the runner offers the pinned major tags `postgres:14`, `15`, `16` and `17`; other versions are rejected before anything is created. Start waits up to 60 s for `pg_isready`, then starts the service with `DATABASE_URL` and `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (the manifest cannot override them). The password is random per deployment. Teardown removes the sidecar and its volume before the network. A failed Start removes everything it created except the image.
 
+## Control API
+
+All `/v1` routes require `Authorization: Bearer <token>`. Errors look like
+`{"error":{"code":"...","message":"..."}}`.
+
+```sh
+# Launch (returns 202 and Location: /v1/deployments/{id}); ttl is optional, max 72h
+curl -X POST localhost:8080/v1/deployments -H "Authorization: Bearer $TOKEN" \
+  -d '{"repo":"https://git.example.com/app.git","credentials":"...","hash":"abc1234","ttl":"48h"}'
+
+# Poll status
+curl localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
+
+# Shut down (idempotent)
+curl -X DELETE localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
+
+# Request again after expired/stopped: new id, credentials required, 409 if still active
+curl -X POST localhost:8080/v1/deployments/$ID/restart -H "Authorization: Bearer $TOKEN" \
+  -d '{"credentials":"...","ttl":"24h"}'
+```
+
+Every launch creates a new deployment. Credentials are never returned.
+
 ### Extra processes
 
 `Deployment.Processes` (`name` + shell `command`) run inside the single service container next to the main process. When there are none, the container is started with plain `docker run` and no supervisor is involved.

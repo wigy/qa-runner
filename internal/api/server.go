@@ -21,6 +21,9 @@ type Deps struct {
 func NewServer(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
+	if deps.Settings != nil && deps.Manager != nil {
+		registerDeploymentRoutes(mux, deps.Settings, deps.Manager)
+	}
 	return mux
 }
 
