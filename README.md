@@ -45,6 +45,17 @@ sidecars:                        # replaces the default catalog if present
 
 Env overrides: `QA_RUNNER_LISTEN` overrides `listen`, `QA_RUNNER_WORKDIR` overrides `workdir`.
 
+## Wildcard proxy
+
+Deployments are reached by subdomain only. When `QA_RUNNER_DOMAIN` (e.g. `qa.example.com`) is set, a second HTTP listener routes requests by `Host` header to the registered deployment (`internal/routing`):
+
+- `QA_RUNNER_DOMAIN`: wildcard base domain. If empty, the proxy is not started (a log line says so).
+- `QA_RUNNER_PROXY_LISTEN`: proxy listen address, default `:80`.
+
+Responses: unknown host `404` ("no such deployment"), deployment without upstream yet `503` with `Retry-After: 5`, unreachable upstream `502`. The original `Host` is preserved and `X-Forwarded-*` headers are set. WebSockets work; there is no response timeout.
+
+DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header. The Control API listens separately and is never reachable via a wildcard subdomain.
+
 Tokens must be at least 16 characters (trailing whitespace is trimmed). Prefer `token_file` and keep the config and token files readable only by the runner user (mode 0600). Tokens are never logged or printed.
 
 ## Seed command
