@@ -75,7 +75,10 @@ func New(cfg *config.Config, logDir string) (*Service, error) {
 	})
 
 	s := &Service{cfg: cfg, store: store, manager: m, Proxy: routing.NewProxy(reg)}
-	s.API = api.NewServer(api.Deps{Settings: settings{cfg}, Manager: &control{m: m, b: b}})
+	mux := http.NewServeMux()
+	mux.Handle("/", api.NewServer(api.Deps{Settings: settings{cfg}, Manager: &control{m: m, b: b}}))
+	mux.HandleFunc("GET /certificate", allowCertificate(cfg.Domain, reg))
+	s.API = mux
 	s.sweeper = &expiry.Sweeper{
 		Source:    active{m},
 		Expirer:   expirer{m},
@@ -129,6 +132,21 @@ func publicURL(cfg *config.Config, host string) string {
 		}
 	}
 	return cfg.URLScheme + "://" + host
+}
+
+// allowCertificate answers a front proxy that gets certificates on demand
+// (Caddy's on_demand_tls ask): 200 when domain is the base domain or a
+// deployment's address, else 404, so that nobody can have certificates
+// requested for names that don't exist.
+func allowCertificate(base string, reg *routing.Registry) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		domain := r.URL.Query().Get("domain")
+		if _, ok := reg.LookupHost(domain); !ok && domain != base {
+			http.Error(w, "no such deployment", http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
 }
 
 // settings gives the API its tokens and TTLs from the configuration.

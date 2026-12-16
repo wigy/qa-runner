@@ -81,7 +81,7 @@ Deployments are reached by subdomains of `domain` only. A second HTTP listener (
 
 Responses: unknown host `404` ("no such deployment"), deployment without upstream yet `503` with `Retry-After: 5`, unreachable upstream `502`. The original `Host` is preserved and `X-Forwarded-*` headers are set. WebSockets work; there is no response timeout.
 
-DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header; set `url_scheme: https` then, so that deployments' URLs say so. The Control API listens separately and is never reachable via a wildcard subdomain.
+DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header; set `url_scheme: https` then, so that deployments' URLs say so. The front proxy needs a wildcard certificate, or one per deployment on demand: `GET /certificate?domain=<name>` on the Control API answers `200` for the base domain and existing deployments and `404` otherwise, as Caddy's `on_demand_tls` `ask` expects. `deploy/` has a Compose setup that does this. The Control API listens separately and is never reachable via a wildcard subdomain.
 
 Tokens must be at least 16 characters (trailing whitespace is trimmed). Prefer `token_file` and keep the config and token files readable only by the runner user (mode 0600). Tokens are never logged or printed.
 
