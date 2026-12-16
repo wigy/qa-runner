@@ -220,3 +220,43 @@ func TestVolumeRmNotFound(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCreateCopyStartArgs(t *testing.T) {
+	o := RunOpts{Name: "n", Image: "img", Network: "net", DeploymentID: "a", Entrypoint: "/qa-supervisor", Env: map[string]string{"A": "1"}}
+	d, calls := fakeCLI("cid\n", nil)
+	id, err := d.Create(context.Background(), o)
+	if err != nil || id != "cid" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+	wantArgs(t, calls, "create", "--name", "n", "--network", "net",
+		"--label", "qa-runner=1", "--label", "qa-runner.deployment=a",
+		"--cap-drop=ALL", "--security-opt", "no-new-privileges",
+		"--entrypoint", "/qa-supervisor", "-e", "A=1", "img")
+
+	d, calls = fakeCLI("", nil)
+	if err := d.CopyTo(context.Background(), "cid", "/tmp/x", "/qa-supervisor"); err != nil {
+		t.Fatal(err)
+	}
+	wantArgs(t, calls, "cp", "/tmp/x", "cid:/qa-supervisor")
+
+	d, calls = fakeCLI("", nil)
+	if err := d.Start(context.Background(), "cid"); err != nil {
+		t.Fatal(err)
+	}
+	wantArgs(t, calls, "start", "cid")
+
+	d, calls = fakeCLI("", nil)
+	if err := d.CheckShell(context.Background(), "img"); err != nil {
+		t.Fatal(err)
+	}
+	wantArgs(t, calls, "run", "--rm", "--network", "none", "--entrypoint", "sh", "img", "-c", "true")
+}
+
+func TestInspectImage(t *testing.T) {
+	d, calls := fakeCLI(`[{"Config":{"Entrypoint":["/e"],"Cmd":["a","b"]}}]`, nil)
+	c, err := d.InspectImage(context.Background(), "img")
+	if err != nil || !reflect.DeepEqual(c, ImageConfig{Entrypoint: []string{"/e"}, Cmd: []string{"a", "b"}}) {
+		t.Fatalf("c=%+v err=%v", c, err)
+	}
+	wantArgs(t, calls, "inspect", "--type", "image", "img")
+}
