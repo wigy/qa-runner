@@ -65,6 +65,9 @@ func TestLoadValid(t *testing.T) {
 	got := mustLoad(t, full)
 	want := &Config{
 		Listen: ":9090", Workdir: "/tmp/ws", Domain: "qa.example.com",
+		ProxyListen: ":80",
+		URLScheme:   "http",
+		StateDir:    "/tmp/state",
 		Limits:      Limits{MaxDeployments: 4, MemoryMBPerDeployment: 512, CPUsPerDeployment: 1.5},
 		Expiry:      Expiry{DefaultTTL: 12 * time.Hour, MaxTTL: 48 * time.Hour, CleanupInterval: time.Minute},
 		Credentials: []Credential{{Name: "shipwerk-main", Token: tok}},
@@ -292,6 +295,29 @@ func TestCredentialRedaction(t *testing.T) {
 	} {
 		if strings.Contains(s, tok) {
 			t.Errorf("token leaked: %s", s)
+		}
+	}
+}
+
+func TestProxyAndStateSettings(t *testing.T) {
+	load := func(yaml string, env map[string]string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "c.yml")
+		yaml += "\ndomain: qa.example.com\ncredentials: [{name: a, token: 0123456789abcdef}]\n"
+		if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p, func(k string) string { return env[k] })
+	}
+	c, err := load("proxy_listen: \":81\"\nurl_scheme: https\nworkdir: /w/ws\nstate_dir: /s", nil)
+	if err != nil || c.ProxyListen != ":81" || c.URLScheme != "https" || c.StateDir != "/s" {
+		t.Errorf("%+v %v", c, err)
+	}
+	if c, err = load("", map[string]string{"QA_RUNNER_PROXY_LISTEN": ":82", "QA_RUNNER_WORKDIR": "/w/ws"}); err != nil || c.ProxyListen != ":82" || c.StateDir != "/w/state" {
+		t.Errorf("%+v %v", c, err)
+	}
+	for _, bad := range []string{"url_scheme: ftp", "workdir: /w\nstate_dir: /w", "workdir: /w\nstate_dir: /w/state"} {
+		if _, err := load(bad, nil); err == nil {
+			t.Errorf("accepted %q", bad)
 		}
 	}
 }

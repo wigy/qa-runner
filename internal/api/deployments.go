@@ -12,7 +12,7 @@ import (
 
 const maxBodyBytes = 64 << 10
 
-var hashRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+var hashRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 type createRequest struct {
 	Repo        string  `json:"repo"`
@@ -88,12 +88,12 @@ func registerDeploymentRoutes(mux *http.ServeMux, s Settings, m Manager) {
 		if !decodeBody(w, r, &req) {
 			return
 		}
-		if u, err := url.Parse(req.Repo); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			writeError(w, http.StatusBadRequest, CodeInvalidReq, "repo must be an http(s) URL")
+		if u, err := url.Parse(req.Repo); err != nil || u.Scheme != "https" || u.Host == "" {
+			writeError(w, http.StatusBadRequest, CodeInvalidReq, "repo must be an https URL")
 			return
 		}
 		if !hashRe.MatchString(req.Hash) {
-			writeError(w, http.StatusBadRequest, CodeInvalidReq, "hash must be 7-40 lowercase hex characters")
+			writeError(w, http.StatusBadRequest, CodeInvalidReq, "hash must be a full commit hash: 40 or 64 lowercase hex characters")
 			return
 		}
 		ttl, terr := resolveTTL(s, req.TTL)
@@ -103,7 +103,7 @@ func registerDeploymentRoutes(mux *http.ServeMux, s Settings, m Manager) {
 		}
 		d, err := m.Launch(r.Context(), LaunchRequest{Repo: req.Repo, Credentials: req.Credentials, Hash: req.Hash, TTL: ttl})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, CodeInternal, "launch failed")
+			writeManagerError(w, err)
 			return
 		}
 		writeDeployment(w, http.StatusAccepted, d)
@@ -156,6 +156,9 @@ func writeManagerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, CodeNotFound, "deployment not found")
 	case errors.Is(err, ErrConflict):
 		writeError(w, http.StatusConflict, CodeConflict, "deployment is still active; poll it instead")
+	case errors.Is(err, ErrBusy):
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, CodeBusy, "the server runs as many deployments as it may; try again later")
 	default:
 		writeError(w, http.StatusInternalServerError, CodeInternal, "internal error")
 	}

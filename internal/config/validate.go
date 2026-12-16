@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -78,8 +79,17 @@ func (c *Config) problems() []Problem {
 	if c.Listen == "" {
 		add("listen", "must not be empty")
 	}
+	if c.ProxyListen == "" {
+		add("proxy_listen", "must not be empty")
+	}
+	if c.URLScheme != "http" && c.URLScheme != "https" {
+		add("url_scheme", "must be http or https, got %q", c.URLScheme)
+	}
 	if c.Workdir == "" {
 		add("workdir", "must not be empty")
+	} else if rel, err := filepath.Rel(c.Workdir, c.StateDir); c.StateDir != "" && err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		// Everything in workdir without a running deployment is removed.
+		add("state_dir", "must not be inside workdir")
 	}
 	if c.Domain == "" {
 		add("domain", "required")

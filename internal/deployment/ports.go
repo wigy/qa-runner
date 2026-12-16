@@ -1,6 +1,10 @@
 package deployment
 
-import "context"
+import (
+	"context"
+
+	"github.com/wigy/qa-runner/internal/manifest"
+)
 
 // Credentials is an opaque secret used to fetch a repository. It is held in
 // memory only and never printed or stored on the deployment record.
@@ -18,14 +22,16 @@ type Source struct {
 	Credentials   Credentials
 }
 
-// Manifest is a placeholder for the Project Manifest type; replace it with
-// an alias of the manifest package type once adapted.
-type Manifest struct{ InitCommand string }
+// Manifest is the project manifest of a deployment.
+type Manifest struct {
+	InitCommand string         // the seed command; empty: none
+	Spec        *manifest.Spec // the whole manifest, for the Builder and Initializer
+}
 
-// Image is a placeholder for a built container image.
+// Image is a built container image.
 type Image struct{ Ref string }
 
-// Handle is a placeholder for a started service (address to route to).
+// Handle is a started service: the address to route to.
 type Handle struct{ Addr string }
 
 // Fetcher checks the source out into destDir.

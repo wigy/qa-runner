@@ -29,6 +29,7 @@ const (
 
 // Sidecar is a backing service started next to the service container.
 type Sidecar struct {
+	Name     string // the manifest's name for it; gives QA_SIDECAR_<NAME>_* variables
 	Kind     string // "postgres"
 	Version  string // "16"
 	Database string // default "app"
@@ -142,6 +143,15 @@ func postgresEnv(manifest map[string]string, sc Sidecar, password string) map[st
 	env["PGUSER"] = sc.User
 	env["PGPASSWORD"] = password
 	env["PGDATABASE"] = sc.Database
+	if sc.Name != "" {
+		p := "QA_SIDECAR_" + strings.ToUpper(sc.Name) + "_"
+		env[p+"URL"] = env["DATABASE_URL"]
+		env[p+"HOST"] = postgresAlias
+		env[p+"PORT"] = postgresPort
+		env[p+"USER"] = sc.User
+		env[p+"PASSWORD"] = password
+		env[p+"DATABASE"] = sc.Database
+	}
 	return env
 }
 

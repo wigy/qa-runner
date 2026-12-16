@@ -21,6 +21,7 @@ type BuildOpts struct {
 	Dockerfile   string // path of the Dockerfile
 	ContextDir   string // build context directory
 	DeploymentID string
+	Args         map[string]string // build args
 }
 
 // RunOpts are the inputs of Engine.Run.
@@ -188,13 +189,26 @@ func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	return out, err
 }
 
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func labelArgs(id string) []string {
 	return []string{"--label", LabelManaged + "=1", "--label", LabelDeployment + "=" + id}
 }
 
 // Build runs docker build, writing its output to logw.
 func (d *DockerCLI) Build(ctx context.Context, o BuildOpts, logw io.Writer) error {
-	args := []string{"build", "-t", o.Tag, "-f", o.Dockerfile, "--label", LabelManaged + "=1", "--label", LabelDeployment + "=" + o.DeploymentID, o.ContextDir}
+	args := []string{"build", "-t", o.Tag, "-f", o.Dockerfile, "--label", LabelManaged + "=1", "--label", LabelDeployment + "=" + o.DeploymentID}
+	for _, k := range sortedKeys(o.Args) {
+		args = append(args, "--build-arg", k+"="+o.Args[k])
+	}
+	args = append(args, o.ContextDir)
 	if d.stream != nil {
 		if err := d.stream(ctx, logw, "docker", args...); err != nil {
 			return err
@@ -240,12 +254,7 @@ func (d *DockerCLI) create(ctx context.Context, verb string, o RunOpts, extra ..
 	if o.Entrypoint != "" {
 		args = append(args, "--entrypoint", o.Entrypoint)
 	}
-	keys := make([]string, 0, len(o.Env))
-	for k := range o.Env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	for _, k := range sortedKeys(o.Env) {
 		args = append(args, "-e", k+"="+o.Env[k])
 	}
 	args = append(args, o.Image)

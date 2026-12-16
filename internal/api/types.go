@@ -13,6 +13,10 @@ var ErrNotFound = errors.New("deployment not found")
 // still active (queued, building, starting, initializing data or running).
 var ErrConflict = errors.New("deployment is still active")
 
+// ErrBusy is returned by Manager.Launch and Restart when the server runs as
+// many deployments as it may and the queue is full.
+var ErrBusy = errors.New("no capacity for another deployment")
+
 // Settings is the server configuration consumed by the API.
 type Settings interface {
 	// APITokens returns the accepted Shipwerk bearer tokens.
@@ -32,6 +36,7 @@ const (
 	StatusStarting         Status = "starting"
 	StatusInitializingData Status = "initializing_data"
 	StatusRunning          Status = "running"
+	StatusStopping         Status = "stopping" // being torn down
 	StatusFailed           Status = "failed"
 	StatusStopped          Status = "stopped"
 	StatusExpired          Status = "expired"

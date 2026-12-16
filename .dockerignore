@@ -1,0 +1,4 @@
+.git
+bin
+data
+internal/runner/embedded/qa-supervisor
