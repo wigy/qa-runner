@@ -11,12 +11,19 @@ import (
 type Deps struct {
 	// Runner builds and runs deployments; may be nil.
 	Runner *runner.Runner
+	// Settings provides tokens and TTL limits; may be nil until routes are mounted.
+	Settings Settings
+	// Manager handles deployments; may be nil until routes are mounted.
+	Manager Manager
 }
 
 // NewServer builds the HTTP handler serving the Control API.
 func NewServer(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
+	if deps.Settings != nil && deps.Manager != nil {
+		registerDeploymentRoutes(mux, deps.Settings, deps.Manager)
+	}
 	return mux
 }
 

@@ -8,11 +8,16 @@ Build:
 
     go build ./cmd/qa-runner
 
+The runner embeds a static `qa-supervisor` binary (`go:embed`), so build it first. `make build` does both:
+
+    make supervisor   # CGO_ENABLED=0 build of ./cmd/qa-supervisor into internal/runner/embedded/
+    make build
+
 Test:
 
-    go test ./...
+    make test         # or `go test ./...`
 
-CI runs `go vet ./...` and `go test -race ./...`.
+CI runs `make supervisor`, `go vet ./...` and `go test -race ./...`. Without the embedded binary everything compiles and tests pass, but deployments with extra processes fail to start.
 
 The service listens on `listen` from the config (default `:8080`); `GET /healthz` returns `{"status":"ok"}`.
 
@@ -44,6 +49,17 @@ sidecars:                        # replaces the default catalog if present
 ```
 
 Env overrides: `QA_RUNNER_LISTEN` overrides `listen`, `QA_RUNNER_WORKDIR` overrides `workdir`.
+
+## Wildcard proxy
+
+Deployments are reached by subdomain only. When `QA_RUNNER_DOMAIN` (e.g. `qa.example.com`) is set, a second HTTP listener routes requests by `Host` header to the registered deployment (`internal/routing`):
+
+- `QA_RUNNER_DOMAIN`: wildcard base domain. If empty, the proxy is not started (a log line says so).
+- `QA_RUNNER_PROXY_LISTEN`: proxy listen address, default `:80`.
+
+Responses: unknown host `404` ("no such deployment"), deployment without upstream yet `503` with `Retry-After: 5`, unreachable upstream `502`. The original `Host` is preserved and `X-Forwarded-*` headers are set. WebSockets work; there is no response timeout.
+
+DNS needs a wildcard record, e.g. `*.qa.example.com` pointing at the server. The runner serves plain HTTP: TLS for the wildcard certificate must be terminated by an external front proxy or load balancer that forwards the original `Host` header. The Control API listens separately and is never reachable via a wildcard subdomain.
 
 Tokens must be at least 16 characters (trailing whitespace is trimmed). Prefer `token_file` and keep the config and token files readable only by the runner user (mode 0600). Tokens are never logged or printed.
 
@@ -89,6 +105,8 @@ service:                   # exactly one service for now
 
 Environment injected by the runner: `QA_PUBLIC_URL`, `QA_DEPLOYMENT_ID`, `QA_GIT_HASH` and `QA_PROJECT` (service and seed command), and for each sidecar `<name>` the variables `QA_SIDECAR_<NAME>_URL`, `_HOST`, `_PORT`, `_USER`, `_PASSWORD` and `_DATABASE` (`<NAME>` is the uppercased name). Without `ready`, the service is ready when its TCP port accepts connections. A future version 2 may add `services:`; version 1 manifests stay valid.
 
+The Deployment Manager calls `manifest.Load`, then `Spec.ValidateAgainst(catalog)`, and reports any error to Shipwerk. The `Catalog` interface (`Versions(type) ([]string, bool)`) is satisfied by the Server Configuration module; `MapCatalog` is a simple implementation. Types are lowercase and case-sensitive (`postgres`), and versions match exactly against the concrete versions the catalog lists (e.g. `"15"`, `"16"`; `"16"` does not match `"16.3"`). Failures wrap `ErrUnavailableSidecar` and are also a `*ValidationError` (`errors.Is(err, manifest.ErrInvalid)`). SQLite is not a sidecar; use `dependencies.embedded: [sqlite]`.
+
 ## Routing
 
 Each deployment gets a subdomain of the wildcard domain, named
@@ -114,3 +132,42 @@ Each deployment gets a subdomain of the wildcard domain, named
 - `QA_RUNNER_FETCH_TIMEOUT` sets the timeout for a whole fetch as a Go duration (default `5m`).
 - Requires `git` >= 2.31 on the host (and `openssh-client` for SSH repositories). There is no Dockerfile in this repository, so install them wherever the runner is deployed.
 - Every deployment does a fresh fetch; there is no repository cache.
+
+### PostgreSQL sidecars
+
+A deployment may request a PostgreSQL sidecar (`qa-<ID>-postgres`, network alias `postgres`, data in volume `qa-<ID>-pgdata`), never published or routed. Until Server Configuration provides a catalog, the runner offers the pinned major tags `postgres:14`, `15`, `16` and `17`; other versions are rejected before anything is created. Start waits up to 60 s for `pg_isready`, then starts the service with `DATABASE_URL` and `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (the manifest cannot override them). The password is random per deployment. Teardown removes the sidecar and its volume before the network. A failed Start removes everything it created except the image.
+
+## Control API
+
+All `/v1` routes require `Authorization: Bearer <token>`. Errors look like
+`{"error":{"code":"...","message":"..."}}`.
+
+```sh
+# Launch (returns 202 and Location: /v1/deployments/{id}); ttl is optional, max 72h
+curl -X POST localhost:8080/v1/deployments -H "Authorization: Bearer $TOKEN" \
+  -d '{"repo":"https://git.example.com/app.git","credentials":"...","hash":"abc1234","ttl":"48h"}'
+
+# Poll status
+curl localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
+
+# Shut down (idempotent)
+curl -X DELETE localhost:8080/v1/deployments/$ID -H "Authorization: Bearer $TOKEN"
+
+# Request again after expired/stopped: new id, credentials required, 409 if still active
+curl -X POST localhost:8080/v1/deployments/$ID/restart -H "Authorization: Bearer $TOKEN" \
+  -d '{"credentials":"...","ttl":"24h"}'
+```
+
+Every launch creates a new deployment. Credentials are never returned.
+
+### Extra processes
+
+`Deployment.Processes` (`name` + shell `command`) run inside the single service container next to the main process. When there are none, the container is started with plain `docker run` and no supervisor is involved.
+
+Otherwise Start creates the container with `docker create`, copies the embedded `qa-supervisor` to `/qa-supervisor` with `docker cp`, overrides the entrypoint to it and starts it. The supervisor gets `QA_PROCESSES`, a JSON list of `{name, command}` whose first entry is the main process: the image's entrypoint followed by `Command` (or the image's `Cmd`), resolved by the runner from `docker inspect`.
+
+- Each process runs with `sh -c`; its stdout/stderr lines are prefixed `[name] ` (the main process is `main`).
+- SIGTERM is forwarded to all processes; after 10 s the rest are killed.
+- When the main process exits, the others are stopped and the supervisor exits with the main's exit code.
+- An extra process exiting non-zero is restarted up to 3 times, 1 s apart; after that the supervisor exits 1, so the deployment shows as `failed`. An extra exiting 0 is not restarted.
+- **Limit:** the image must contain a POSIX `sh`. Start checks this (`docker run --entrypoint sh <image> -c true`) and fails with a clear error otherwise. The image's original ENTRYPOINT/CMD must be set or `Command` given.

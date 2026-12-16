@@ -22,6 +22,17 @@ type fakeEngine struct {
 	calls    []string
 	runOpts  []RunOpts
 	networks []string
+	// sidecar support
+	execErr  error
+	execs    int
+	runErr   map[string]error
+	volumes  []string
+	rmVolume []string
+	// supervised path
+	img    ImageConfig
+	shErr  error
+	cpErr  error
+	copied []byte
 }
 
 func (f *fakeEngine) rec(s string) { f.calls = append(f.calls, s) }
@@ -31,7 +42,10 @@ func (f *fakeEngine) Build(ctx context.Context, o BuildOpts, w io.Writer) error 
 	return f.buildErr
 }
 func (f *fakeEngine) Run(ctx context.Context, o RunOpts) (string, error) {
-	f.rec("run")
+	f.rec("run " + o.Name)
+	if err := f.runErr[o.Name]; err != nil {
+		return "", err
+	}
 	f.runOpts = append(f.runOpts, o)
 	return "cid-" + o.DeploymentID, nil
 }
@@ -55,6 +69,7 @@ func (f *fakeEngine) RemoveImage(ctx context.Context, tag string) error {
 	return f.rmErr
 }
 func (f *fakeEngine) CreateNetwork(ctx context.Context, name, id string) error {
+	f.rec("network")
 	f.networks = append(f.networks, name)
 	return nil
 }
@@ -151,7 +166,7 @@ func TestTeardownIdempotentAndContinues(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop failed") {
 		t.Fatalf("err = %v", err)
 	}
-	if got := strings.Join(f.calls, ","); got != "stop,rm,rmi,netrm" {
+	if got := strings.Join(f.calls, ","); got != "stop,rm,stop,rm,volrm qa-a-pgdata,rmi,netrm" {
 		t.Fatalf("calls = %s", got)
 	}
 	f.stopErr = ErrNotFound
@@ -265,7 +280,7 @@ func TestStartCleansUpWhenNoIP(t *testing.T) {
 	if _, err := r.Start(context.Background(), dep("a", 3000)); err == nil {
 		t.Fatal("want error")
 	}
-	if got := strings.Join(f.calls, ","); got != "run,rm,netrm" {
+	if got := strings.Join(f.calls, ","); got != "network,run qa-a-svc,stop,rm,stop,rm,volrm qa-a-pgdata,netrm" {
 		t.Fatalf("calls = %s", got)
 	}
 }
@@ -275,5 +290,150 @@ func TestLogsAskEngineForUnknownDeployment(t *testing.T) {
 	b, _ := io.ReadAll(r.Logs("zzz"))
 	if !strings.Contains(string(b), "runtime") {
 		t.Fatalf("logs = %q", b)
+	}
+}
+
+func (f *fakeEngine) Exec(ctx context.Context, id string, cmd []string) ([]byte, error) {
+	f.rec("exec " + id + " " + strings.Join(cmd, " "))
+	f.execs++
+	return nil, f.execErr
+}
+func (f *fakeEngine) RemoveVolume(ctx context.Context, name string) error {
+	f.rec("volrm " + name)
+	f.rmVolume = append(f.rmVolume, name)
+	return f.rmErr
+}
+
+func (f *fakeEngine) Create(ctx context.Context, o RunOpts) (string, error) {
+	f.rec("create " + o.Name)
+	f.runOpts = append(f.runOpts, o)
+	return "cid-" + o.DeploymentID, nil
+}
+func (f *fakeEngine) CopyTo(ctx context.Context, id, src, dst string) error {
+	f.rec("cp " + id + " " + dst)
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	f.copied = b
+	return f.cpErr
+}
+func (f *fakeEngine) Start(ctx context.Context, id string) error {
+	f.rec("start " + id)
+	return nil
+}
+func (f *fakeEngine) InspectImage(ctx context.Context, image string) (ImageConfig, error) {
+	f.rec("inspect-image " + image)
+	return f.img, nil
+}
+func (f *fakeEngine) CheckShell(ctx context.Context, image string) error {
+	f.rec("check-shell " + image)
+	return f.shErr
+}
+
+func supervisedRunner(t *testing.T, f *fakeEngine) *Runner {
+	r := newRunner(t, f)
+	r.supervisorBin = []byte("BIN")
+	return r
+}
+
+func TestStartWithProcessesUsesSupervisor(t *testing.T) {
+	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.2.3.4"},
+		img: ImageConfig{Entrypoint: []string{"/entry.sh"}, Cmd: []string{"serve", "it's"}}}
+	r := supervisedRunner(t, f)
+	d := dep("a", 80)
+	d.Env = map[string]string{"X": "1"}
+	d.Processes = []Process{{Name: "worker", Command: "run-worker"}, {Name: "cron", Command: "run-cron"}}
+	if _, err := r.Start(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	var seq []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "create") || strings.HasPrefix(c, "cp") || strings.HasPrefix(c, "start") || strings.HasPrefix(c, "run ") {
+			seq = append(seq, c)
+		}
+	}
+	want := []string{"create qa-a-svc", "cp cid-a /qa-supervisor", "start cid-a"}
+	if strings.Join(seq, "|") != strings.Join(want, "|") {
+		t.Fatalf("sequence = %v", seq)
+	}
+	if string(f.copied) != "BIN" {
+		t.Fatalf("copied %q", f.copied)
+	}
+	o := f.runOpts[0]
+	if o.Entrypoint != "/qa-supervisor" || len(o.Command) != 0 || o.Env["X"] != "1" {
+		t.Fatalf("opts = %+v", o)
+	}
+	wantJSON := `[{"name":"main","command":"exec '/entry.sh' 'serve' 'it'\\''s'"},{"name":"worker","command":"run-worker"},{"name":"cron","command":"run-cron"}]`
+	if o.Env["QA_PROCESSES"] != wantJSON {
+		t.Fatalf("QA_PROCESSES = %s\nwant %s", o.Env["QA_PROCESSES"], wantJSON)
+	}
+}
+
+func TestSupervisedCommandOverridesCmd(t *testing.T) {
+	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.2.3.4"},
+		img: ImageConfig{Entrypoint: []string{"tini", "--"}, Cmd: []string{"old"}}}
+	r := supervisedRunner(t, f)
+	d := dep("a", 80)
+	d.Command = []string{"new", "arg"}
+	d.Processes = []Process{{Name: "w", Command: "w"}}
+	if _, err := r.Start(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.runOpts[0].Env["QA_PROCESSES"]; !strings.Contains(got, `exec 'tini' '--' 'new' 'arg'`) {
+		t.Fatalf("QA_PROCESSES = %s", got)
+	}
+}
+
+func TestStartWithoutProcessesSkipsSupervisor(t *testing.T) {
+	f := &fakeEngine{state: ContainerState{Running: true, IP: "1.2.3.4"}}
+	r := newRunner(t, f)
+	if _, err := r.Start(context.Background(), dep("a", 80)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "create") || strings.HasPrefix(c, "cp") || strings.HasPrefix(c, "check-shell") {
+			t.Fatalf("unexpected call %q", c)
+		}
+	}
+	o := f.runOpts[0]
+	if o.Entrypoint != "" || o.Env["QA_PROCESSES"] != "" {
+		t.Fatalf("opts = %+v", o)
+	}
+}
+
+func TestSupervisedStartFailures(t *testing.T) {
+	d := dep("a", 80)
+	d.Processes = []Process{{Name: "w", Command: "w"}}
+	ok := ContainerState{Running: true, IP: "1.2.3.4"}
+
+	f := &fakeEngine{state: ok, shErr: errors.New("exec: sh: not found")}
+	_, err := supervisedRunner(t, f).Start(context.Background(), d)
+	if err == nil || !strings.Contains(err.Error(), "POSIX sh") {
+		t.Fatalf("err = %v", err)
+	}
+
+	f = &fakeEngine{state: ok, img: ImageConfig{Cmd: []string{"x"}}, cpErr: errors.New("cp failed")}
+	if _, err = supervisedRunner(t, f).Start(context.Background(), d); err == nil || !strings.Contains(err.Error(), "copy supervisor") {
+		t.Fatalf("err = %v", err)
+	}
+
+	f = &fakeEngine{state: ok} // image without command
+	if _, err = supervisedRunner(t, f).Start(context.Background(), d); err == nil {
+		t.Fatal("want error for image without command")
+	}
+
+	// no embedded binary
+	defer func(old func() ([]byte, error)) { embeddedSupervisor = old }(embeddedSupervisor)
+	embeddedSupervisor = func() ([]byte, error) { return nil, os.ErrNotExist }
+	f = &fakeEngine{state: ok}
+	r := newRunner(t, f)
+	if _, err = r.Start(context.Background(), d); err == nil || !strings.Contains(err.Error(), "not embedded") {
+		t.Fatalf("err = %v", err)
+	}
+
+	d.Processes = []Process{{Name: "a b", Command: "x"}}
+	if _, err = supervisedRunner(t, &fakeEngine{state: ok}).Start(context.Background(), d); err == nil {
+		t.Fatal("want error for bad process name")
 	}
 }

@@ -19,6 +19,10 @@ type Problem struct {
 // ErrInvalid with errors.Is.
 type ValidationError struct {
 	Problems []Problem
+
+	// unavailable marks catalog failures; it makes the error match
+	// ErrUnavailableSidecar as well.
+	unavailable bool
 }
 
 func (e *ValidationError) Error() string {
@@ -35,7 +39,9 @@ func (e *ValidationError) Error() string {
 }
 
 // Is makes errors.Is(err, ErrInvalid) true.
-func (e *ValidationError) Is(target error) bool { return target == ErrInvalid }
+func (e *ValidationError) Is(target error) bool {
+	return target == ErrInvalid || (target == ErrUnavailableSidecar && e.unavailable)
+}
 
 var (
 	envKeyRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

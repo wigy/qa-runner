@@ -31,8 +31,19 @@ type RunOpts struct {
 	DeploymentID string
 	Env          map[string]string
 	Command      []string
-	Memory       string // empty = unlimited
-	CPUs         string // empty = unlimited
+	Entrypoint   string   // overrides the image entrypoint when set
+	Memory       string   // empty = unlimited
+	CPUs         string   // empty = unlimited
+	Aliases      []string // extra network aliases
+	Volumes      []Volume // named volumes to mount
+	CapAdd       []string // capabilities added back after --cap-drop=ALL
+}
+
+// Volume is a named volume mounted into a container. The volume is created
+// by the engine with the deployment's labels.
+type Volume struct {
+	Name string
+	Path string // mount path in the container
 }
 
 // ContainerState is the subset of docker inspect used by the Runner.
@@ -55,6 +66,26 @@ type Engine interface {
 	RemoveImage(ctx context.Context, tag string) error
 	CreateNetwork(ctx context.Context, name, deploymentID string) error
 	RemoveNetwork(ctx context.Context, name string) error
+	// Exec runs a command inside a running container and returns its stdout.
+	Exec(ctx context.Context, id string, cmd []string) ([]byte, error)
+	RemoveVolume(ctx context.Context, name string) error
+	// Create creates a container without starting it (docker create). With
+	// CopyTo and Start it is the split form of Run.
+	Create(ctx context.Context, o RunOpts) (containerID string, err error)
+	// CopyTo copies a local file into a container at dst (docker cp).
+	CopyTo(ctx context.Context, id, src, dst string) error
+	// Start starts a created container.
+	Start(ctx context.Context, id string) error
+	// InspectImage returns the image's default entrypoint and command.
+	InspectImage(ctx context.Context, image string) (ImageConfig, error)
+	// CheckShell fails when the image has no POSIX sh.
+	CheckShell(ctx context.Context, image string) error
+}
+
+// ImageConfig is the subset of docker image inspect used by the Runner.
+type ImageConfig struct {
+	Entrypoint []string
+	Cmd        []string
 }
 
 // ExecError is a failed command; Output holds its stdout and stderr.
@@ -134,7 +165,7 @@ func notFoundCmd(args []string) bool {
 	switch args[0] {
 	case "stop", "rm", "rmi", "inspect":
 		return true
-	case "network":
+	case "network", "volume":
 		return len(args) > 1 && args[1] == "rm"
 	}
 	return false
@@ -177,14 +208,37 @@ func (d *DockerCLI) Build(ctx context.Context, o BuildOpts, logw io.Writer) erro
 
 // Run starts a detached container and returns its ID.
 func (d *DockerCLI) Run(ctx context.Context, o RunOpts) (string, error) {
-	args := []string{"run", "-d", "--name", o.Name, "--network", o.Network}
+	return d.create(ctx, "run", o, "-d")
+}
+
+// Create creates a container without starting it and returns its ID.
+func (d *DockerCLI) Create(ctx context.Context, o RunOpts) (string, error) {
+	return d.create(ctx, "create", o)
+}
+
+func (d *DockerCLI) create(ctx context.Context, verb string, o RunOpts, extra ...string) (string, error) {
+	args := append([]string{verb}, extra...)
+	args = append(args, "--name", o.Name, "--network", o.Network)
 	args = append(args, labelArgs(o.DeploymentID)...)
 	args = append(args, "--cap-drop=ALL", "--security-opt", "no-new-privileges")
+	for _, c := range o.CapAdd {
+		args = append(args, "--cap-add", c)
+	}
+	for _, a := range o.Aliases {
+		args = append(args, "--network-alias", a)
+	}
+	for _, v := range o.Volumes {
+		args = append(args, "--mount", "type=volume,src="+v.Name+",dst="+v.Path+
+			",volume-label="+LabelManaged+"=1,volume-label="+LabelDeployment+"="+o.DeploymentID)
+	}
 	if o.Memory != "" {
 		args = append(args, "--memory", o.Memory)
 	}
 	if o.CPUs != "" {
 		args = append(args, "--cpus", o.CPUs)
+	}
+	if o.Entrypoint != "" {
+		args = append(args, "--entrypoint", o.Entrypoint)
 	}
 	keys := make([]string, 0, len(o.Env))
 	for k := range o.Env {
@@ -201,6 +255,45 @@ func (d *DockerCLI) Run(ctx context.Context, o RunOpts) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// CopyTo copies the local file src to dst inside the container.
+func (d *DockerCLI) CopyTo(ctx context.Context, id, src, dst string) error {
+	_, err := d.run(ctx, "cp", src, id+":"+dst)
+	return err
+}
+
+// Start starts a created container.
+func (d *DockerCLI) Start(ctx context.Context, id string) error {
+	_, err := d.run(ctx, "start", id)
+	return err
+}
+
+// InspectImage returns the image's entrypoint and command.
+func (d *DockerCLI) InspectImage(ctx context.Context, image string) (ImageConfig, error) {
+	out, err := d.run(ctx, "inspect", "--type", "image", image)
+	if err != nil {
+		return ImageConfig{}, err
+	}
+	var res []struct {
+		Config struct {
+			Entrypoint []string
+			Cmd        []string
+		}
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return ImageConfig{}, fmt.Errorf("parse docker inspect: %w", err)
+	}
+	if len(res) == 0 {
+		return ImageConfig{}, fmt.Errorf("inspect %s: %w", image, ErrNotFound)
+	}
+	return ImageConfig{Entrypoint: res[0].Config.Entrypoint, Cmd: res[0].Config.Cmd}, nil
+}
+
+// CheckShell runs "sh -c true" in a throwaway container of the image.
+func (d *DockerCLI) CheckShell(ctx context.Context, image string) error {
+	_, err := d.run(ctx, "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", "true")
+	return err
 }
 
 // Inspect returns the state of a container.
@@ -265,7 +358,7 @@ func (d *DockerCLI) Stop(ctx context.Context, id string) error {
 
 // RemoveContainer force-removes a container.
 func (d *DockerCLI) RemoveContainer(ctx context.Context, id string) error {
-	_, err := d.run(ctx, "rm", "-f", id)
+	_, err := d.run(ctx, "rm", "-f", "-v", id)
 	return err
 }
 
@@ -285,5 +378,16 @@ func (d *DockerCLI) CreateNetwork(ctx context.Context, name, deploymentID string
 // RemoveNetwork removes a network.
 func (d *DockerCLI) RemoveNetwork(ctx context.Context, name string) error {
 	_, err := d.run(ctx, "network", "rm", name)
+	return err
+}
+
+// Exec runs a command inside a container with docker exec.
+func (d *DockerCLI) Exec(ctx context.Context, id string, cmd []string) ([]byte, error) {
+	return d.run(ctx, append([]string{"exec", id}, cmd...)...)
+}
+
+// RemoveVolume removes a named volume.
+func (d *DockerCLI) RemoveVolume(ctx context.Context, name string) error {
+	_, err := d.run(ctx, "volume", "rm", name)
 	return err
 }
