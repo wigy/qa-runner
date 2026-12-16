@@ -294,6 +294,8 @@ func TestFetchErrorClassification(t *testing.T) {
 		{"git@github.com: Permission denied (publickey).", ErrAuthFailed},
 		{"fatal: unable to access: The requested URL returned error: 403", ErrAuthFailed},
 		{"fatal: could not read Username for 'https://x'", ErrAuthFailed},
+		{"fatal: unable to read tree (1111)", ErrCommitNotFound},
+		{"fatal: reference is not a tree: 1111", ErrCommitNotFound},
 		{"fatal: something else", ErrFetchFailed},
 	}
 	for _, tc := range tests {

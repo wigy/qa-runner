@@ -285,7 +285,8 @@ func classify(out string) error {
 		strings.Contains(l, "returned error: 401"), strings.Contains(l, "returned error: 403"):
 		return ErrAuthFailed
 	case strings.Contains(l, "not our ref"), strings.Contains(l, "unadvertised object"),
-		strings.Contains(l, "couldn't find remote ref"), strings.Contains(l, "reference is not a tree"):
+		strings.Contains(l, "couldn't find remote ref"), strings.Contains(l, "reference is not a tree"),
+		strings.Contains(l, "unable to read tree"):
 		return ErrCommitNotFound
 	}
 	return ErrFetchFailed
